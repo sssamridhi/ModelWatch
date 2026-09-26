@@ -1,0 +1,56 @@
+"""Runtime configuration. Every knob is an environment variable (see .env.example)."""
+
+from __future__ import annotations
+
+import logging
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from modelwatch import __version__
+
+
+class Settings(BaseSettings):
+    """Process-wide settings, read once from the environment / .env file."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        protected_namespaces=(),
+    )
+
+    app_name: str = "ModelWatch"
+    app_version: str = __version__
+    log_level: str = "INFO"
+
+    # MLflow tracking server + model registry.
+    mlflow_tracking_uri: str = "sqlite:///mlflow.db"
+    mlflow_experiment: str = "modelwatch"
+
+    # Which registered model the API serves. The alias is resolved at startup;
+    # set MODEL_VERSION to pin an explicit version instead.
+    model_name: str = "modelwatch-iris-classifier"
+    model_alias: str = "champion"
+    model_version: str | None = None
+
+    # Inference log store (SQLAlchemy URL). SQLite for dev, PostgreSQL in Compose.
+    database_url: str = "sqlite:///modelwatch.db"
+
+    # Default look-back window for GET /metrics/summary.
+    summary_window_minutes: int = 60
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
+
+
+def configure_logging(level: str) -> None:
+    logging.basicConfig(
+        level=level.upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    # MLflow and SQLAlchemy are chatty at INFO.
+    logging.getLogger("mlflow").setLevel(logging.WARNING)
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)

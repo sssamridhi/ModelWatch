@@ -1,0 +1,15 @@
+.venv/
+.git/
+.github/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+**/__pycache__/
+*.egg-info/
+mlflow.db
+modelwatch.db
+mlruns/
+mlartifacts/
+.env
+docs/
+tests/

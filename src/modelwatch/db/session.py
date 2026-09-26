@@ -1,0 +1,33 @@
+"""Engine and session factory. SQLite for local dev/tests, PostgreSQL in Compose."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from modelwatch.db.models import Base
+
+
+def create_engine_from_url(url: str) -> Engine:
+    kwargs: dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        # FastAPI runs sync endpoints in a threadpool; SQLite must allow cross-thread use.
+        kwargs["connect_args"] = {"check_same_thread": False}
+        if ":memory:" in url or url in ("sqlite://", "sqlite:///"):
+            # Keep one connection so an in-memory DB is shared across sessions.
+            kwargs["poolclass"] = StaticPool
+    else:
+        kwargs["pool_pre_ping"] = True
+    return create_engine(url, **kwargs)
+
+
+def init_db(engine: Engine) -> None:
+    """Create tables if they do not exist. Migrations (Alembic) are out of scope for M1."""
+    Base.metadata.create_all(engine)
+
+
+def make_session_factory(engine: Engine) -> sessionmaker[Session]:
+    return sessionmaker(bind=engine, expire_on_commit=False)

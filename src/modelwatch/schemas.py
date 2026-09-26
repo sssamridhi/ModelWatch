@@ -1,0 +1,94 @@
+"""Typed HTTP schemas. Every request and response body on the API is one of these."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Status = Literal["ok", "error"]
+
+
+class PredictRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "features": {
+                        "sepal_length": 5.1,
+                        "sepal_width": 3.5,
+                        "petal_length": 1.4,
+                        "petal_width": 0.2,
+                    }
+                }
+            ]
+        }
+    )
+
+    features: dict[str, float] = Field(
+        ...,
+        description="Feature name -> value. Must contain exactly the model's feature names.",
+        min_length=1,
+    )
+
+
+class PredictResponse(BaseModel):
+    request_id: str
+    timestamp: datetime
+    model_name: str
+    model_version: str
+    prediction: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    probabilities: dict[str, float]
+    latency_ms: float = Field(ge=0.0, description="Model inference time only, excluding I/O.")
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    model_loaded: bool
+    model_name: str
+    model_version: str | None
+    database_ok: bool
+    detail: str | None = None
+
+
+class ModelInfoResponse(BaseModel):
+    name: str
+    version: str
+    alias: str | None
+    run_id: str
+    source_uri: str
+    flavor: str
+    feature_names: list[str]
+    class_names: list[str]
+    loaded_at: datetime
+    training_params: dict[str, str]
+    training_metrics: dict[str, float]
+
+
+class LatencyStats(BaseModel):
+    p50: float | None = None
+    p95: float | None = None
+    p99: float | None = None
+    mean: float | None = None
+    max: float | None = None
+
+
+class MetricsSummaryResponse(BaseModel):
+    window_minutes: int
+    since: datetime
+    until: datetime
+    inference_count: int
+    success_count: int
+    error_count: int
+    error_rate: float
+    latency_ms: LatencyStats
+    prediction_distribution: dict[str, int]
+    mean_confidence: float | None
+    model_versions: dict[str, int] = Field(description="Model version -> request count.")
+    errors_by_type: dict[str, int]
+
+
+class ErrorResponse(BaseModel):
+    detail: str
