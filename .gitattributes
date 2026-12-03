@@ -1,0 +1,8 @@
+# Normalise line endings: LF in the repository regardless of the OS that committed.
+* text=auto eol=lf
+
+# Binary assets never get touched.
+*.png binary
+*.jpg binary
+*.pkl binary
+*.db binary

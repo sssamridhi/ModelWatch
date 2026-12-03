@@ -8,15 +8,18 @@ metrics. Drift detection, champion/challenger and rollback are on the
 
 The infrastructure is the project. The model is Iris.
 
-**Current milestone: M1** — train + register (MLflow), serve (`/predict`,
-`/health`, `/model`, `/metrics/summary`), log every inference (SQL), tests,
-Docker Compose, CI. See [docs/architecture.md](docs/architecture.md).
+**Current milestone: M2** — M1 trained, registered (MLflow), served
+(`/predict`, `/health`, `/model`, `/metrics/summary`) and logged every
+inference to SQL. M2 adds Prometheus instrumentation (`/metrics`), Prometheus
+and Grafana in Compose with a provisioned dashboard, and a traffic simulator.
+See [docs/architecture.md](docs/architecture.md).
 
 ## Stack
 
 Python 3.10 · FastAPI · scikit-learn · MLflow (tracking + model registry) ·
-SQLAlchemy (SQLite dev / PostgreSQL prod) · Docker Compose · pytest · ruff ·
-mypy · GitHub Actions. Prometheus, Grafana and Evidently arrive in M2/M3.
+SQLAlchemy (SQLite dev / PostgreSQL prod) · prometheus_client · Prometheus ·
+Grafana · Docker Compose · pytest · ruff · mypy · GitHub Actions. Evidently
+arrives in M3.
 
 ## Quick start (local, no services)
 
@@ -70,9 +73,18 @@ docker compose restart api
 
 | Service | URL |
 |---|---|
-| API | http://localhost:8000 (docs at `/docs`) |
+| API | http://localhost:8000 (docs at `/docs`, Prometheus exposition at `/metrics`) |
 | MLflow | http://localhost:5000 |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 (anonymous viewer; admin login `admin` / `admin`) |
 | PostgreSQL | `postgresql://modelwatch:modelwatch@localhost:5432/modelwatch` |
+
+The Grafana dashboard **ModelWatch - Model Overview** is provisioned
+automatically. Give it something to show:
+
+```bash
+docker compose run --rm api python -m modelwatch.tools.simulate_traffic --url http://api:8000 --rate 5 --duration 300
+```
 
 ## API
 
@@ -81,12 +93,39 @@ docker compose restart api
 | `POST` | `/predict` | Classify one feature vector. Returns prediction, confidence, class probabilities, model version, inference latency and a `request_id`. |
 | `GET` | `/health` | 200 when the model is loaded and the log store answers; 503 with a reason otherwise. |
 | `GET` | `/model` | Name, version, alias, run id, feature/class names and the training params/metrics of the model being served. |
-| `GET` | `/metrics/summary?window_minutes=60` | Inference count, error count/rate, latency p50/p95/p99/mean/max, prediction distribution, mean confidence, versions seen. |
+| `GET` | `/metrics` | Prometheus exposition (see below). |
+| `GET` | `/metrics/summary?window_minutes=60` | Inference count, error count/rate, latency p50/p95/p99/mean/max, prediction distribution, mean confidence, versions seen, computed from the inference log. |
 
 Every request that reaches the model becomes one row in `inference_logs`:
 request id, timestamp, model name and version, inference latency, raw input,
 input statistics, prediction, confidence, class probabilities, status and
 error details.
+
+## Metrics and dashboard
+
+`GET /metrics` exposes, per model version:
+
+| Metric | What it tracks |
+|---|---|
+| `modelwatch_inference_requests_total{status}` | inference count by outcome (`ok`, `invalid_input`, `error`) |
+| `modelwatch_inference_latency_seconds` | model-only latency histogram |
+| `modelwatch_predictions_total{prediction}` | prediction distribution |
+| `modelwatch_prediction_confidence` | confidence histogram |
+| `modelwatch_input_feature_value{feature}` | input distribution per feature |
+| `modelwatch_http_request_duration_seconds{method,path,status_code}` | HTTP latency and status mix by route |
+| `modelwatch_model_info{model_version,alias,run_id}` / `modelwatch_model_loaded` | served version and readiness |
+| `modelwatch_inference_log_writes_total{result}` | inference log write health |
+
+Generate traffic locally (noisy Iris rows, a share of malformed requests, an
+optional drift shift on the petal features):
+
+```bash
+python -m modelwatch.tools.simulate_traffic --url http://127.0.0.1:8000 --rate 5 --duration 60 --invalid-rate 0.05
+```
+
+```bash
+python -m modelwatch.tools.simulate_traffic --drift 1.5 --duration 120
+```
 
 ## Model lifecycle
 
@@ -129,9 +168,10 @@ src/modelwatch/
   registry.py      MLflow model resolution + loading
   api/             FastAPI app, dependencies, routes
   db/              SQLAlchemy models + session
-  services/        predictor, inference log store, metrics summary
+  services/        predictor, inference log store, Prometheus metrics, summary
+  tools/           traffic simulator
   training/        dataset + reproducible training CLI
 tests/             unit + API integration tests
-docker/            API image, MLflow server image, Postgres init
+docker/            API image, MLflow server image, Postgres init, Prometheus config, Grafana provisioning
 docs/              architecture, data flow, milestone plan
 ```

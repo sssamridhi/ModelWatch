@@ -1,4 +1,4 @@
-"""HTTP endpoints: POST /predict, GET /health, GET /model, GET /metrics/summary."""
+"""HTTP endpoints: POST /predict, GET /health, GET /model, GET /metrics, GET /metrics/summary."""
 
 from __future__ import annotations
 
@@ -9,7 +9,13 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from modelwatch.api.deps import get_log_store, get_predictor, get_settings_dep, get_state
+from modelwatch.api.deps import (
+    get_log_store,
+    get_metrics,
+    get_predictor,
+    get_settings_dep,
+    get_state,
+)
 from modelwatch.api.state import AppState
 from modelwatch.config import Settings
 from modelwatch.schemas import (
@@ -21,6 +27,7 @@ from modelwatch.schemas import (
     PredictResponse,
 )
 from modelwatch.services.inference_log import InferenceLogStore, InferenceRecord
+from modelwatch.services.metrics import EXPOSITION_CONTENT_TYPE, Metrics
 from modelwatch.services.predictor import InvalidInputError, Predictor
 from modelwatch.services.summary import compute_summary
 
@@ -89,6 +96,7 @@ def predict(
     body: PredictRequest,
     predictor: Predictor = Depends(get_predictor),
     log_store: InferenceLogStore = Depends(get_log_store),
+    metrics: Metrics = Depends(get_metrics),
 ) -> PredictResponse:
     request_id = uuid4().hex
     timestamp = _utcnow()
@@ -97,16 +105,19 @@ def predict(
     try:
         result = predictor.predict(body.features)
     except InvalidInputError as exc:
-        log_store.write(
-            InferenceRecord(
-                request_id=request_id,
-                timestamp=timestamp,
-                model_name=loaded.name,
-                model_version=loaded.version,
-                input_features=dict(body.features),
-                status="error",
-                error_type="invalid_input",
-                error_message=str(exc),
+        metrics.observe_inference_error(loaded, "invalid_input")
+        metrics.observe_log_write(
+            log_store.write(
+                InferenceRecord(
+                    request_id=request_id,
+                    timestamp=timestamp,
+                    model_name=loaded.name,
+                    model_version=loaded.version,
+                    input_features=dict(body.features),
+                    status="error",
+                    error_type="invalid_input",
+                    error_message=str(exc),
+                )
             )
         )
         raise HTTPException(
@@ -114,35 +125,41 @@ def predict(
         ) from exc
     except Exception as exc:  # any inference failure must be recorded, whatever its type
         logger.exception("inference failed for request %s", request_id)
-        log_store.write(
-            InferenceRecord(
-                request_id=request_id,
-                timestamp=timestamp,
-                model_name=loaded.name,
-                model_version=loaded.version,
-                input_features=dict(body.features),
-                status="error",
-                error_type=type(exc).__name__,
-                error_message=str(exc),
+        metrics.observe_inference_error(loaded, "error")
+        metrics.observe_log_write(
+            log_store.write(
+                InferenceRecord(
+                    request_id=request_id,
+                    timestamp=timestamp,
+                    model_name=loaded.name,
+                    model_version=loaded.version,
+                    input_features=dict(body.features),
+                    status="error",
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                )
             )
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="inference failed"
         ) from exc
 
-    log_store.write(
-        InferenceRecord(
-            request_id=request_id,
-            timestamp=timestamp,
-            model_name=loaded.name,
-            model_version=loaded.version,
-            input_features=result.input_features,
-            input_stats=result.input_stats,
-            latency_ms=result.latency_ms,
-            prediction=result.prediction,
-            confidence=result.confidence,
-            probabilities=result.probabilities,
-            status="ok",
+    metrics.observe_prediction(loaded, result)
+    metrics.observe_log_write(
+        log_store.write(
+            InferenceRecord(
+                request_id=request_id,
+                timestamp=timestamp,
+                model_name=loaded.name,
+                model_version=loaded.version,
+                input_features=result.input_features,
+                input_stats=result.input_stats,
+                latency_ms=result.latency_ms,
+                prediction=result.prediction,
+                confidence=result.confidence,
+                probabilities=result.probabilities,
+                status="ok",
+            )
         )
     )
 
@@ -156,6 +173,16 @@ def predict(
         probabilities=result.probabilities,
         latency_ms=result.latency_ms,
     )
+
+
+@router.get(
+    "/metrics",
+    summary="Prometheus exposition",
+    response_class=Response,
+    responses={200: {"content": {EXPOSITION_CONTENT_TYPE: {}}}},
+)
+def prometheus_metrics(metrics: Metrics = Depends(get_metrics)) -> Response:
+    return Response(content=metrics.render(), media_type=EXPOSITION_CONTENT_TYPE)
 
 
 @router.get("/metrics/summary", response_model=MetricsSummaryResponse)

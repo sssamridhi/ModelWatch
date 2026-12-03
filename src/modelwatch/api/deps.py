@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request, status
 from modelwatch.api.state import AppState
 from modelwatch.config import Settings
 from modelwatch.services.inference_log import InferenceLogStore
+from modelwatch.services.metrics import Metrics
 from modelwatch.services.predictor import Predictor
 
 
@@ -21,6 +22,10 @@ def get_settings_dep(request: Request) -> Settings:
 
 def get_log_store(request: Request) -> InferenceLogStore:
     return get_state(request).log_store
+
+
+def get_metrics(request: Request) -> Metrics:
+    return get_state(request).metrics
 
 
 def get_predictor(request: Request) -> Predictor:

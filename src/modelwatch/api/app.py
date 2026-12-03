@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from time import perf_counter
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.routing import Match
 
 from modelwatch.api.routes import router
 from modelwatch.api.state import AppState
@@ -14,9 +17,26 @@ from modelwatch.config import Settings, configure_logging, get_settings
 from modelwatch.db.session import create_engine_from_url, init_db, make_session_factory
 from modelwatch.registry import ModelLoadError, load_model
 from modelwatch.services.inference_log import InferenceLogStore
+from modelwatch.services.metrics import Metrics
 from modelwatch.services.predictor import Predictor
 
 logger = logging.getLogger(__name__)
+
+METRICS_PATH = "/metrics"
+
+
+def _route_template(request: Request) -> str:
+    """The matched route's path template (e.g. /predict), never the raw URL: bounded cardinality."""
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    if isinstance(path, str):
+        return path
+    for candidate in request.app.router.routes:
+        match, _ = candidate.matches(request.scope)
+        if match == Match.FULL:
+            template = getattr(candidate, "path", None)
+            return template if isinstance(template, str) else "unmatched"
+    return "unmatched"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -32,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings=resolved_settings,
             engine=engine,
             log_store=InferenceLogStore(make_session_factory(engine)),
+            metrics=Metrics(),
         )
 
         try:
@@ -41,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Start degraded rather than crash-loop; /health reports the reason.
             state.model_error = str(exc)
             logger.error("model not loaded: %s", exc)
+        state.metrics.set_model(resolved_settings.model_name, state.loaded_model)
 
         app.state.modelwatch = state
         try:
@@ -55,6 +77,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(router)
+
+    @app.middleware("http")
+    async def http_metrics(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if request.url.path == METRICS_PATH:
+            return await call_next(request)
+        start = perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            state: AppState | None = getattr(request.app.state, "modelwatch", None)
+            if state is not None:
+                state.metrics.observe_http(
+                    request.method, _route_template(request), status_code, perf_counter() - start
+                )
+
     return app
 
 

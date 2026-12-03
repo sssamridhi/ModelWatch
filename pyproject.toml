@@ -21,12 +21,13 @@ dependencies = [
   "mlflow==3.16.1",
   "sqlalchemy==2.0.54",
   "psycopg[binary]==3.3.6",
+  "prometheus-client==0.26.0",
+  "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest==9.1.1",
-  "httpx==0.28.1",
   "ruff==0.16.9",
   "mypy==2.3.1",
   "pandas-stubs==2.3.3.260113",

@@ -12,6 +12,8 @@ dist/
 # Local state (dev defaults)
 mlflow.db
 modelwatch.db
+*.db-wal
+*.db-shm
 mlruns/
 mlartifacts/
 *.sqlite

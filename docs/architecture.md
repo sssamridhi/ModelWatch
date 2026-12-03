@@ -27,17 +27,17 @@ into serving, versioning, inference logging, metrics and drift.
  client -- GET  /metrics/summary ->  |                              |
                                      |  Predictor -> InferenceLog   |
                                      +------+---------------+-------+
-                                            | rows          | /metrics (M2)
+                                            | rows          | GET /metrics (scraped every 5s)
                                             v               v
                                  +----------------+  +----------------+
                                  |  PostgreSQL    |  |  Prometheus    |
-                                 | inference_logs |  |      (M2)      |
+                                 | inference_logs |  |  time series   |
                                  +-------+--------+  +-------+--------+
                                          |                   |
                                          v                   v
                                  +----------------+  +----------------+
                                  | Evidently drift|  |    Grafana     |
-                                 |  reports (M3)  |  |  dashboard (M2)|
+                                 |  reports (M3)  |  |   dashboard    |
                                  +----------------+  +----------------+
 ```
 
@@ -71,7 +71,10 @@ ModelWatch/
 │   ├── services/
 │   │   ├── predictor.py           # input validation, inference, latency, input stats
 │   │   ├── inference_log.py       # write/read inference records
+│   │   ├── metrics.py             # Prometheus registry: counters, histograms, model info
 │   │   └── summary.py             # aggregate metrics over a time window
+│   ├── tools/
+│   │   └── simulate_traffic.py    # load generator: noisy Iris rows, invalid requests, drift shift
 │   └── training/
 │       ├── data.py                # deterministic dataset loading + split
 │       └── train.py               # reproducible training + MLflow logging + registration
@@ -79,8 +82,10 @@ ModelWatch/
 ├── docker/
 │   ├── Dockerfile                 # API image
 │   ├── mlflow/Dockerfile          # MLflow server with Postgres driver
-│   └── postgres/init.sql          # creates the `mlflow` database next to `modelwatch`
-├── docker-compose.yml             # postgres + mlflow + api  (prometheus/grafana in M2)
+│   ├── postgres/init.sql          # creates the `mlflow` database next to `modelwatch`
+│   ├── prometheus/prometheus.yml  # scrapes api:8000/metrics every 5s
+│   └── grafana/                   # provisioned Prometheus datasource + Model Overview dashboard
+├── docker-compose.yml             # postgres + mlflow + api + prometheus + grafana
 ├── .github/workflows/ci.yml       # lint, type-check, tests, docker build
 ├── pyproject.toml
 └── README.md
@@ -143,7 +148,44 @@ readiness probe rather than a crash loop.
 Reads `inference_logs` in the window and returns inference count, error count
 and rate, latency percentiles (p50/p95/p99/mean/max), prediction distribution,
 mean confidence and the model versions seen. This is computed from rows on
-purpose: it is the ground truth that Prometheus/Grafana (M2) should agree with.
+purpose: it is the ground truth that Prometheus/Grafana should agree with.
+
+### 3.5 Metrics flow (`GET /metrics`)
+
+Every app owns one `Metrics` object (`services/metrics.py`) bound to its own
+Prometheus registry, so several apps can live in one process (tests) without
+duplicate-timeseries errors. The predict handler records into it on every
+outcome; an HTTP middleware times every request by *route template* (never the
+raw URL, to keep cardinality bounded) and skips `/metrics` itself. Prometheus
+scrapes the endpoint every 5 seconds; Grafana reads Prometheus.
+
+| Metric | Type | Labels | Answers |
+|---|---|---|---|
+| `modelwatch_inference_requests_total` | counter | model_name, model_version, status (`ok`, `invalid_input`, `error`) | volume and error rate per version |
+| `modelwatch_inference_latency_seconds` | histogram | model_name, model_version | model-only latency percentiles |
+| `modelwatch_predictions_total` | counter | model_name, model_version, prediction | prediction distribution over time |
+| `modelwatch_prediction_confidence` | histogram | model_name, model_version | confidence distribution; a drop is an early warning |
+| `modelwatch_input_feature_value` | histogram | model_name, model_version, feature | input distribution per feature (rolling mean, shape) |
+| `modelwatch_http_request_duration_seconds` | histogram | method, path, status_code | end-to-end latency and status mix per route |
+| `modelwatch_model_info` | gauge (=1) | model_name, model_version, alias, run_id | which version is live, joinable to MLflow |
+| `modelwatch_model_loaded` | gauge (0/1) | model_name | readiness, for alerting |
+| `modelwatch_inference_log_writes_total` | counter | result (`ok`, `failed`) | whether the audit trail is intact |
+
+Label sets for the live version are pre-created at startup so `rate()` reads 0
+rather than "no data" before the first request of each kind.
+
+The provisioned Grafana dashboard (`docker/grafana/dashboards/modelwatch.json`,
+uid `modelwatch-overview`) has a `model_version` template variable and shows:
+served version and readiness, inference count, error rate, p95 latency, log
+write failures; inference rate by status; latency p50/p95/p99; prediction rate
+and share by class; confidence heatmap and mean; input feature means; HTTP p95
+and request rate by route and status code. Colours are fixed per entity
+(status, class, feature) rather than assigned by series order, so a filter that
+drops a series never repaints the rest.
+
+`python -m modelwatch.tools.simulate_traffic` generates traffic for it: noisy
+Iris rows at a configurable rate, a configurable share of malformed requests,
+and an optional shift of the petal features to rehearse drift (M3).
 
 ## 4. Configuration
 
@@ -167,8 +209,8 @@ Docker Compose swaps both to PostgreSQL and a real MLflow server by env alone.
 | # | Milestone | Deliverable | Status |
 |---|---|---|---|
 | M1 | **Serve + track + log** | Reproducible training -> MLflow registry; API with `/predict`, `/health`, `/model`, `/metrics/summary`; typed schemas; inference logging to SQL; tests; Dockerfile + Compose (postgres, mlflow, api); CI | **done** |
-| M2 | Metrics pipeline | `prometheus_client` instrumentation (`/metrics`): request/inference counters by version and status, latency histogram, prediction-class counter, confidence histogram; Prometheus + Grafana services in Compose; provisioned dashboard JSON | next |
-| M3 | Drift detection | Evidently data-drift report comparing recent `inference_logs` against `baseline/reference.csv` from the model's run; `GET /drift` and a scheduled report job writing HTML + drift metrics to Prometheus | |
+| M2 | **Metrics pipeline** | `prometheus_client` instrumentation (`/metrics`): inference counters by version and status, latency/confidence/feature histograms, HTTP histogram by route, model-info gauge; Prometheus + Grafana in Compose; provisioned dashboard; traffic simulator | **done** |
+| M3 | Drift detection | Evidently data-drift report comparing recent `inference_logs` against `baseline/reference.csv` from the model's run; `GET /drift` and a scheduled report job writing HTML + drift metrics to Prometheus | next |
 | M4 | Champion / challenger | Load `@champion` and `@challenger`; shadow-score every request with the challenger; log both; compare agreement and latency in the summary | |
 | M5 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, and re-points the alias; documented runbook | |
 | M6 | Model performance | Delayed-label endpoint (`POST /feedback`) to attach ground truth to a `request_id`; rolling accuracy in summary and Grafana | |
@@ -180,6 +222,8 @@ records.
 ## 6. Non-goals (for now)
 
 - Async/queued log writes (sync guarded writes are fine at demo volumes).
+- Multi-process metrics. The API runs one uvicorn worker; scaling out needs
+  `prometheus_client` multiprocess mode or per-replica scraping.
 - Authentication on the API.
 - Multi-model routing; one registered model name per deployment.
 - GPU / PyTorch. The registry code is framework-agnostic via MLflow flavors,
