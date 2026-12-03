@@ -63,6 +63,8 @@ def settings(trained: TrainResult, tracking_uri: str, tmp_path: Path) -> Setting
         model_alias=TEST_ALIAS,
         database_url=sqlite_url(tmp_path / "inference.db"),
         log_level="WARNING",
+        drift_interval_seconds=0,  # no background job in tests
+        drift_report_dir=str(tmp_path / "reports"),
     )
 
 

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from time import perf_counter
 
 from fastapi import FastAPI, Request, Response
@@ -16,6 +17,7 @@ from modelwatch.api.state import AppState
 from modelwatch.config import Settings, configure_logging, get_settings
 from modelwatch.db.session import create_engine_from_url, init_db, make_session_factory
 from modelwatch.registry import ModelLoadError, load_model
+from modelwatch.services.drift import DriftService
 from modelwatch.services.inference_log import InferenceLogStore
 from modelwatch.services.metrics import Metrics
 from modelwatch.services.predictor import Predictor
@@ -23,6 +25,22 @@ from modelwatch.services.predictor import Predictor
 logger = logging.getLogger(__name__)
 
 METRICS_PATH = "/metrics"
+
+
+async def _drift_loop(state: AppState) -> None:
+    """Scheduled drift job: every `drift_interval_seconds`, compute drift and write the report."""
+    interval = state.settings.drift_interval_seconds
+    if interval <= 0:
+        return
+    while True:
+        await asyncio.sleep(interval)
+        loaded = state.loaded_model
+        if loaded is None:
+            continue
+        try:
+            await asyncio.to_thread(state.drift.run, loaded, save_html=True)
+        except Exception:  # keep the scheduler alive whatever the computation did
+            logger.exception("scheduled drift run failed")
 
 
 def _route_template(request: Request) -> str:
@@ -48,11 +66,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         engine = create_engine_from_url(resolved_settings.database_url)
         init_db(engine)
+        log_store = InferenceLogStore(make_session_factory(engine))
+        metrics = Metrics()
         state = AppState(
             settings=resolved_settings,
             engine=engine,
-            log_store=InferenceLogStore(make_session_factory(engine)),
-            metrics=Metrics(),
+            log_store=log_store,
+            metrics=metrics,
+            drift=DriftService(resolved_settings, log_store, metrics),
         )
 
         try:
@@ -65,9 +86,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state.metrics.set_model(resolved_settings.model_name, state.loaded_model)
 
         app.state.modelwatch = state
+        drift_task = asyncio.create_task(_drift_loop(state))
         try:
             yield
         finally:
+            drift_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await drift_task
             engine.dispose()
 
     app = FastAPI(

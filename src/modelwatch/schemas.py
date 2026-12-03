@@ -90,5 +90,36 @@ class MetricsSummaryResponse(BaseModel):
     errors_by_type: dict[str, int]
 
 
+class FeatureDrift(BaseModel):
+    feature: str
+    drift_score: float = Field(description="Statistic from the chosen test; see `stattest`.")
+    stattest: str
+    threshold: float
+    drifted: bool
+    reference_mean: float
+    current_mean: float
+
+
+DriftStatus = Literal["ok", "drift_detected", "insufficient_data", "no_baseline"]
+
+
+class DriftReportResponse(BaseModel):
+    status: DriftStatus
+    computed_at: datetime
+    model_name: str
+    model_version: str
+    window_minutes: int
+    since: datetime
+    until: datetime
+    reference_rows: int
+    current_rows: int
+    min_rows_required: int
+    dataset_drift: bool
+    drift_share: float = Field(ge=0.0, le=1.0, description="Share of features that drifted.")
+    drifted_features: list[str]
+    features: list[FeatureDrift]
+    detail: str | None = None
+
+
 class ErrorResponse(BaseModel):
     detail: str

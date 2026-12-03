@@ -71,10 +71,12 @@ ModelWatch/
 │   ├── services/
 │   │   ├── predictor.py           # input validation, inference, latency, input stats
 │   │   ├── inference_log.py       # write/read inference records
-│   │   ├── metrics.py             # Prometheus registry: counters, histograms, model info
+│   │   ├── metrics.py             # Prometheus registry: counters, histograms, model info, drift
+│   │   ├── drift.py               # Evidently drift: window framing, typed report, HTML, metrics
 │   │   └── summary.py             # aggregate metrics over a time window
 │   ├── tools/
-│   │   └── simulate_traffic.py    # load generator: noisy Iris rows, invalid requests, drift shift
+│   │   ├── simulate_traffic.py    # load generator: noisy Iris rows, invalid requests, drift shift
+│   │   └── drift_report.py        # CLI drift run (for cron/CI); exit 2 when drift detected
 │   └── training/
 │       ├── data.py                # deterministic dataset loading + split
 │       └── train.py               # reproducible training + MLflow logging + registration
@@ -185,7 +187,44 @@ drops a series never repaints the rest.
 
 `python -m modelwatch.tools.simulate_traffic` generates traffic for it: noisy
 Iris rows at a configurable rate, a configurable share of malformed requests,
-and an optional shift of the petal features to rehearse drift (M3).
+and an optional shift of the petal features to rehearse drift.
+
+### 3.6 Drift flow (`GET /drift`, scheduled job)
+
+```
+training run ──► baseline/reference.csv (training features + target)
+                          │  downloaded once at model load (LoadedModel.baseline)
+                          ▼
+   inference_logs ──► successful rows in window ──► current frame (model feature order)
+                          │
+                          ▼  fewer than DRIFT_MIN_ROWS -> status "insufficient_data"
+                 Evidently ValueDrift per feature (Kolmogorov-Smirnov, threshold 0.05)
+                          │
+                          ▼
+   DriftReportResponse: per-feature p-value / drifted flag / means, drift share,
+   dataset_drift (share >= 0.5), status ok | drift_detected
+                          │
+            ┌─────────────┼───────────────────┐
+            ▼             ▼                   ▼
+     Prometheus gauges   GET /drift JSON   HTML report (scheduled job + CLI --html)
+                                            served at GET /drift/report
+```
+
+`services/drift.py` owns the framing; Evidently owns the statistics. Three
+entry points share one `DriftService.run()`: the on-demand endpoint, the
+in-process scheduler started by the lifespan (`DRIFT_INTERVAL_SECONDS`, which
+runs the computation in a worker thread and writes the HTML report), and the
+CLI `modelwatch.tools.drift_report` for cron or CI. The reference is the model
+version's own training frame, so a rollback or promotion automatically changes
+the baseline being compared against.
+
+Drift metrics: `modelwatch_drift_share`, `modelwatch_dataset_drift`,
+`modelwatch_feature_drift_score{feature,stattest}`,
+`modelwatch_feature_drifted{feature}`, `modelwatch_drift_current_rows`,
+`modelwatch_drift_runs_total{status}`,
+`modelwatch_drift_last_run_timestamp_seconds`. The dashboard's drift row shows
+the dataset state, drifted share, window size, run age, per-feature p-values
+against the 0.05 line, and a per-feature drift state timeline.
 
 ## 4. Configuration
 
@@ -200,6 +239,10 @@ All settings are environment variables (see `.env.example`), read once by
 | `MODEL_ALIAS` | `champion` | Alias the API serves |
 | `MODEL_VERSION` | unset | Pin an explicit version instead of the alias |
 | `DATABASE_URL` | `sqlite:///modelwatch.db` | Inference log store |
+| `DRIFT_WINDOW_MINUTES` | `60` | Look-back window for drift runs |
+| `DRIFT_MIN_ROWS` | `20` | Minimum successful predictions before a verdict |
+| `DRIFT_INTERVAL_SECONDS` | `300` | Scheduled drift job period; `0` disables |
+| `DRIFT_REPORT_DIR` | `reports/drift` | Where HTML drift reports are written |
 
 Local dev uses SQLite for both stores so the whole thing runs with no services.
 Docker Compose swaps both to PostgreSQL and a real MLflow server by env alone.
@@ -210,8 +253,8 @@ Docker Compose swaps both to PostgreSQL and a real MLflow server by env alone.
 |---|---|---|---|
 | M1 | **Serve + track + log** | Reproducible training -> MLflow registry; API with `/predict`, `/health`, `/model`, `/metrics/summary`; typed schemas; inference logging to SQL; tests; Dockerfile + Compose (postgres, mlflow, api); CI | **done** |
 | M2 | **Metrics pipeline** | `prometheus_client` instrumentation (`/metrics`): inference counters by version and status, latency/confidence/feature histograms, HTTP histogram by route, model-info gauge; Prometheus + Grafana in Compose; provisioned dashboard; traffic simulator | **done** |
-| M3 | Drift detection | Evidently data-drift report comparing recent `inference_logs` against `baseline/reference.csv` from the model's run; `GET /drift` and a scheduled report job writing HTML + drift metrics to Prometheus | next |
-| M4 | Champion / challenger | Load `@champion` and `@challenger`; shadow-score every request with the challenger; log both; compare agreement and latency in the summary | |
+| M3 | **Drift detection** | Evidently per-feature drift of recent `inference_logs` against the model version's own `baseline/reference.csv`; `GET /drift`, scheduled in-process job writing HTML (`GET /drift/report`) and Prometheus gauges; CLI for cron/CI; dashboard drift row | **done** |
+| M4 | Champion / challenger | Load `@champion` and `@challenger`; shadow-score every request with the challenger; log both; compare agreement and latency in the summary | next |
 | M5 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, and re-points the alias; documented runbook | |
 | M6 | Model performance | Delayed-label endpoint (`POST /feedback`) to attach ground truth to a `request_id`; rolling accuracy in summary and Grafana | |
 

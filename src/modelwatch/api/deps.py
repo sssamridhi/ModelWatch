@@ -6,6 +6,7 @@ from fastapi import HTTPException, Request, status
 
 from modelwatch.api.state import AppState
 from modelwatch.config import Settings
+from modelwatch.services.drift import DriftService
 from modelwatch.services.inference_log import InferenceLogStore
 from modelwatch.services.metrics import Metrics
 from modelwatch.services.predictor import Predictor
@@ -26,6 +27,10 @@ def get_log_store(request: Request) -> InferenceLogStore:
 
 def get_metrics(request: Request) -> Metrics:
     return get_state(request).metrics
+
+
+def get_drift_service(request: Request) -> DriftService:
+    return get_state(request).drift
 
 
 def get_predictor(request: Request) -> Predictor:

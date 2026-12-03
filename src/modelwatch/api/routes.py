@@ -8,8 +8,10 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import FileResponse
 
 from modelwatch.api.deps import (
+    get_drift_service,
     get_log_store,
     get_metrics,
     get_predictor,
@@ -19,6 +21,7 @@ from modelwatch.api.deps import (
 from modelwatch.api.state import AppState
 from modelwatch.config import Settings
 from modelwatch.schemas import (
+    DriftReportResponse,
     ErrorResponse,
     HealthResponse,
     MetricsSummaryResponse,
@@ -26,6 +29,7 @@ from modelwatch.schemas import (
     PredictRequest,
     PredictResponse,
 )
+from modelwatch.services.drift import DriftService
 from modelwatch.services.inference_log import InferenceLogStore, InferenceRecord
 from modelwatch.services.metrics import EXPOSITION_CONTENT_TYPE, Metrics
 from modelwatch.services.predictor import InvalidInputError, Predictor
@@ -183,6 +187,34 @@ def predict(
 )
 def prometheus_metrics(metrics: Metrics = Depends(get_metrics)) -> Response:
     return Response(content=metrics.render(), media_type=EXPOSITION_CONTENT_TYPE)
+
+
+@router.get("/drift", response_model=DriftReportResponse, responses=_UNAVAILABLE)
+def drift(
+    window_minutes: int | None = Query(
+        default=None, ge=1, le=60 * 24 * 30, description="Look-back window in minutes."
+    ),
+    predictor: Predictor = Depends(get_predictor),
+    drift_service: DriftService = Depends(get_drift_service),
+) -> DriftReportResponse:
+    """Compare recent inputs against the served model's training baseline (on demand)."""
+    return drift_service.run(predictor.loaded_model, window_minutes=window_minutes)
+
+
+@router.get(
+    "/drift/report",
+    summary="Latest Evidently HTML report",
+    response_class=FileResponse,
+    responses={404: {"model": ErrorResponse}},
+)
+def drift_report(drift_service: DriftService = Depends(get_drift_service)) -> FileResponse:
+    path = drift_service.latest_report_path
+    if not path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no drift report written yet; the scheduled job writes one each interval",
+        )
+    return FileResponse(path, media_type="text/html")
 
 
 @router.get("/metrics/summary", response_model=MetricsSummaryResponse)

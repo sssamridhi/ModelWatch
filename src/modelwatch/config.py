@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # Default look-back window for GET /metrics/summary.
     summary_window_minutes: int = 60
 
+    # Drift detection: recent inference inputs vs the baseline logged with the model.
+    drift_window_minutes: int = 60
+    drift_min_rows: int = 20  # below this, a drift report is "insufficient_data"
+    drift_interval_seconds: int = 300  # scheduled drift job period; 0 disables it
+    drift_report_dir: str = "reports/drift"  # where scheduled HTML reports are written
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

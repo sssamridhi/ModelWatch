@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 import mlflow
+import mlflow.artifacts
 import mlflow.sklearn
+import pandas as pd
 from mlflow.entities.model_registry import ModelVersion
 from mlflow.exceptions import MlflowException
 from mlflow.models import Model
@@ -41,6 +43,27 @@ class LoadedModel:
     loaded_at: datetime
     training_params: dict[str, str] = field(default_factory=dict)
     training_metrics: dict[str, float] = field(default_factory=dict)
+    # Training frame logged with the run (features + target); the drift reference.
+    baseline: pd.DataFrame | None = field(default=None, repr=False, compare=False)
+
+
+BASELINE_ARTIFACT_PATH = "baseline/reference.csv"
+
+
+def load_baseline(client: MlflowClient, run_id: str) -> pd.DataFrame | None:
+    """Download the baseline CSV logged by training, or None if the run has none."""
+    if not run_id:
+        return None
+    try:
+        local_path = mlflow.artifacts.download_artifacts(
+            run_id=run_id,
+            artifact_path=BASELINE_ARTIFACT_PATH,
+            tracking_uri=client.tracking_uri,
+        )
+        return pd.read_csv(local_path)
+    except (MlflowException, OSError, ValueError) as exc:
+        logger.warning("no baseline for run %s: %s", run_id, exc)
+        return None
 
 
 def resolve_model_version(
@@ -113,6 +136,7 @@ def load_model(settings: Settings) -> LoadedModel:
         loaded_at=datetime.now(timezone.utc),
         training_params=training_params,
         training_metrics=training_metrics,
+        baseline=load_baseline(client, mv.run_id or ""),
     )
     logger.info(
         "loaded model %s version %s (run %s) with features %s",

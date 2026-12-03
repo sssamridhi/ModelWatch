@@ -17,6 +17,7 @@ from prometheus_client import (
 )
 
 from modelwatch.registry import LoadedModel
+from modelwatch.schemas import DriftReportResponse
 from modelwatch.services.predictor import PredictionResult
 
 INFERENCE_STATUSES = ("ok", "invalid_input", "error")
@@ -96,6 +97,50 @@ class Metrics:
             registry=reg,
         )
 
+        # Drift (updated by the scheduled job and by GET /drift).
+        self.drift_share = Gauge(
+            "modelwatch_drift_share",
+            "Share of input features whose distribution drifted from the training baseline.",
+            ["model_name", "model_version"],
+            registry=reg,
+        )
+        self.dataset_drift = Gauge(
+            "modelwatch_dataset_drift",
+            "1 when dataset-level drift was detected on the last run, else 0.",
+            ["model_name", "model_version"],
+            registry=reg,
+        )
+        self.feature_drift_score = Gauge(
+            "modelwatch_feature_drift_score",
+            "Per-feature drift statistic from the last run (see stattest label).",
+            ["model_name", "model_version", "feature", "stattest"],
+            registry=reg,
+        )
+        self.feature_drifted = Gauge(
+            "modelwatch_feature_drifted",
+            "1 when the feature drifted on the last run, else 0.",
+            ["model_name", "model_version", "feature"],
+            registry=reg,
+        )
+        self.drift_current_rows = Gauge(
+            "modelwatch_drift_current_rows",
+            "Rows in the current window used by the last drift run.",
+            ["model_name", "model_version"],
+            registry=reg,
+        )
+        self.drift_runs = Counter(
+            "modelwatch_drift_runs_total",
+            "Drift computations by outcome status.",
+            ["model_name", "model_version", "status"],
+            registry=reg,
+        )
+        self.drift_last_run = Gauge(
+            "modelwatch_drift_last_run_timestamp_seconds",
+            "Unix time of the last drift computation.",
+            ["model_name", "model_version"],
+            registry=reg,
+        )
+
     # -- lifecycle -----------------------------------------------------------------
 
     def set_model(self, model_name: str, loaded: LoadedModel | None) -> None:
@@ -141,6 +186,23 @@ class Metrics:
 
     def observe_http(self, method: str, path: str, status_code: int, seconds: float) -> None:
         self.http_request_duration.labels(method, path, str(status_code)).observe(seconds)
+
+    def observe_drift(self, report: DriftReportResponse) -> None:
+        name, version = report.model_name, report.model_version
+        self.drift_runs.labels(name, version, report.status).inc()
+        self.drift_last_run.labels(name, version).set(report.computed_at.timestamp())
+        self.drift_current_rows.labels(name, version).set(report.current_rows)
+        if report.status not in ("ok", "drift_detected"):
+            return
+        self.drift_share.labels(name, version).set(report.drift_share)
+        self.dataset_drift.labels(name, version).set(1 if report.dataset_drift else 0)
+        for feature in report.features:
+            self.feature_drift_score.labels(name, version, feature.feature, feature.stattest).set(
+                feature.drift_score
+            )
+            self.feature_drifted.labels(name, version, feature.feature).set(
+                1 if feature.drifted else 0
+            )
 
     # -- exposition ----------------------------------------------------------------
 

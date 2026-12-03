@@ -642,6 +642,253 @@
           }
         ]
       }
+    },
+    {
+      "id": 60,
+      "type": "stat",
+      "title": "Dataset drift (last run)",
+      "description": "1 when at least half of the input features drifted from the training baseline on the last scheduled drift run.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 44 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(modelwatch_dataset_drift{model_version=~\"$model_version\"})",
+          "legendFormat": "dataset drift"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "no run yet",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "STABLE", "color": "#008300", "index": 0 },
+                "1": { "text": "DRIFT", "color": "#e66767", "index": 1 }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#008300", "value": null },
+              { "color": "#e66767", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 61,
+      "type": "stat",
+      "title": "Drifted feature share",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 44 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(modelwatch_drift_share{model_version=~\"$model_version\"})",
+          "legendFormat": "share"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "noValue": "-",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#008300", "value": null },
+              { "color": "#c98500", "value": 0.25 },
+              { "color": "#e66767", "value": 0.5 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 62,
+      "type": "stat",
+      "title": "Rows in last drift window",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 44 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(modelwatch_drift_current_rows{model_version=~\"$model_version\"})",
+          "legendFormat": "rows"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "decimals": 0, "noValue": "-" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 63,
+      "type": "stat",
+      "title": "Last drift run",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 44 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - max(modelwatch_drift_last_run_timestamp_seconds{model_version=~\"$model_version\"})",
+          "legendFormat": "age"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "never",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#008300", "value": null },
+              { "color": "#c98500", "value": 900 },
+              { "color": "#e66767", "value": 3600 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 64,
+      "type": "timeseries",
+      "title": "Per-feature drift p-value (KS test; below 0.05 = drift)",
+      "description": "Kolmogorov-Smirnov p-value per input feature from the last drift run. Low values mean the recent distribution differs from the training baseline.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (feature) (modelwatch_feature_drift_score{model_version=~\"$model_version\"})",
+          "legendFormat": "{{feature}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "asc" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": { "mode": "none" },
+            "thresholdsStyle": { "mode": "line" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#e66767", "value": null },
+              { "color": "transparent", "value": 0.05 }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "sepal_length" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#3987e5" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "sepal_width" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#d95926" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "petal_length" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#199e70" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "petal_width" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#c98500" } }]
+          }
+        ]
+      }
+    },
+    {
+      "id": 65,
+      "type": "state-timeline",
+      "title": "Feature drift state",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 48 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (feature) (modelwatch_feature_drifted{model_version=~\"$model_version\"})",
+          "legendFormat": "{{feature}}"
+        }
+      ],
+      "options": {
+        "showValue": "never",
+        "alignValue": "center",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "stable", "color": "#008300", "index": 0 },
+                "1": { "text": "drifted", "color": "#e66767", "index": 1 }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#008300", "value": null },
+              { "color": "#e66767", "value": 1 }
+            ]
+          },
+          "custom": { "fillOpacity": 80, "lineWidth": 0 }
+        },
+        "overrides": []
+      }
     }
   ]
 }

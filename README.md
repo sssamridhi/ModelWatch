@@ -8,18 +8,19 @@ metrics. Drift detection, champion/challenger and rollback are on the
 
 The infrastructure is the project. The model is Iris.
 
-**Current milestone: M2** — M1 trained, registered (MLflow), served
+**Current milestone: M3** — M1 trained, registered (MLflow), served
 (`/predict`, `/health`, `/model`, `/metrics/summary`) and logged every
-inference to SQL. M2 adds Prometheus instrumentation (`/metrics`), Prometheus
+inference to SQL. M2 added Prometheus instrumentation (`/metrics`), Prometheus
 and Grafana in Compose with a provisioned dashboard, and a traffic simulator.
+M3 adds Evidently drift detection against each model version's training
+baseline (`/drift`, scheduled HTML reports, drift gauges and dashboard row).
 See [docs/architecture.md](docs/architecture.md).
 
 ## Stack
 
 Python 3.10 · FastAPI · scikit-learn · MLflow (tracking + model registry) ·
-SQLAlchemy (SQLite dev / PostgreSQL prod) · prometheus_client · Prometheus ·
-Grafana · Docker Compose · pytest · ruff · mypy · GitHub Actions. Evidently
-arrives in M3.
+SQLAlchemy (SQLite dev / PostgreSQL prod) · Evidently · prometheus_client ·
+Prometheus · Grafana · Docker Compose · pytest · ruff · mypy · GitHub Actions.
 
 ## Quick start (local, no services)
 
@@ -94,6 +95,8 @@ docker compose run --rm api python -m modelwatch.tools.simulate_traffic --url ht
 | `GET` | `/health` | 200 when the model is loaded and the log store answers; 503 with a reason otherwise. |
 | `GET` | `/model` | Name, version, alias, run id, feature/class names and the training params/metrics of the model being served. |
 | `GET` | `/metrics` | Prometheus exposition (see below). |
+| `GET` | `/drift?window_minutes=60` | Per-feature drift of recent inputs vs the served model's training baseline (Evidently, KS test). Status `ok`, `drift_detected`, `insufficient_data` or `no_baseline`. |
+| `GET` | `/drift/report` | Latest Evidently HTML report written by the scheduled drift job. |
 | `GET` | `/metrics/summary?window_minutes=60` | Inference count, error count/rate, latency p50/p95/p99/mean/max, prediction distribution, mean confidence, versions seen, computed from the inference log. |
 
 Every request that reaches the model becomes one row in `inference_logs`:
@@ -127,6 +130,25 @@ python -m modelwatch.tools.simulate_traffic --url http://127.0.0.1:8000 --rate 5
 python -m modelwatch.tools.simulate_traffic --drift 1.5 --duration 120
 ```
 
+## Drift detection
+
+Each training run logs its training frame as `baseline/reference.csv`. The API
+downloads the served version's baseline at startup and compares it with the
+inputs of recent successful predictions using Evidently (Kolmogorov-Smirnov per
+feature, p-value threshold 0.05; dataset drift when at least half the features
+drift). Three ways to run it, all sharing one service:
+
+- `GET /drift` computes on demand and returns a typed report.
+- A scheduled in-process job runs every `DRIFT_INTERVAL_SECONDS` (default 300),
+  updates the `modelwatch_drift_*` Prometheus gauges and writes the Evidently
+  HTML report, served at `GET /drift/report`.
+- `python -m modelwatch.tools.drift_report --html` for cron or CI; exits 2 when
+  drift is detected.
+
+Rehearse it: run the simulator with `--drift 1.5` for a couple of minutes, then
+open `/drift` or the dashboard's drift row. The petal features drift, the sepal
+features do not.
+
 ## Model lifecycle
 
 - `python -m modelwatch.training.train` logs params/metrics/tags and the
@@ -143,7 +165,8 @@ python -m modelwatch.tools.simulate_traffic --drift 1.5 --duration 120
 
 Environment variables, with defaults in [.env.example](.env.example):
 `MLFLOW_TRACKING_URI`, `MLFLOW_EXPERIMENT`, `MODEL_NAME`, `MODEL_ALIAS`,
-`MODEL_VERSION`, `DATABASE_URL`, `LOG_LEVEL`.
+`MODEL_VERSION`, `DATABASE_URL`, `DRIFT_WINDOW_MINUTES`, `DRIFT_MIN_ROWS`,
+`DRIFT_INTERVAL_SECONDS`, `DRIFT_REPORT_DIR`, `LOG_LEVEL`.
 
 ## Development
 
@@ -168,8 +191,8 @@ src/modelwatch/
   registry.py      MLflow model resolution + loading
   api/             FastAPI app, dependencies, routes
   db/              SQLAlchemy models + session
-  services/        predictor, inference log store, Prometheus metrics, summary
-  tools/           traffic simulator
+  services/        predictor, inference log store, Prometheus metrics, drift, summary
+  tools/           traffic simulator, drift report CLI
   training/        dataset + reproducible training CLI
 tests/             unit + API integration tests
 docker/            API image, MLflow server image, Postgres init, Prometheus config, Grafana provisioning

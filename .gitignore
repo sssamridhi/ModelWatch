@@ -17,6 +17,7 @@ modelwatch.db
 mlruns/
 mlartifacts/
 *.sqlite
+reports/
 
 # Env
 .env
