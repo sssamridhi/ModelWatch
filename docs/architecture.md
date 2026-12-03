@@ -262,6 +262,35 @@ The info gauges are cleared on reload so only the live versions read 1. Loaded
 artifacts are cached per version (versions are immutable), so reloading a
 version seen before is instant.
 
+### 3.8 Delayed ground truth (`POST /feedback`)
+
+```
+POST /feedback {request_id, actual}
+        │
+        ▼
+InferenceLogStore.record_feedback(request_id, actual)
+        │  404 unknown id · 422 unknown label or request that never produced a prediction
+        ▼
+row.actual_label = actual
+row.is_correct   = (prediction == actual)
+row.challenger_correct = (challenger_prediction == actual)   # if shadow-scored
+row.feedback_at  = now
+        │
+        ├─► Metrics.observe_feedback → modelwatch_feedback_total{model_version,outcome}
+        │                               modelwatch_challenger_feedback_total{challenger_version,outcome}
+        │   (only on first label: relabelling overwrites the row without re-counting)
+        ▼
+GET /metrics/summary → performance{labeled_count, correct_count, accuracy,
+                                   per_class_accuracy, challenger_*}
+```
+
+Accuracy is computed over the rows in the window that carry a label, so the
+summary and the dashboard compare champion and challenger on exactly the same
+requests. Both models are graded against the same `actual`, which is the only
+fair comparison a shadow deployment allows. The traffic simulator knows each
+sampled row's true species and posts it (`--feedback-rate`, default 1.0) so the
+performance row fills in without manual labelling.
+
 ## 4. Configuration
 
 All settings are environment variables (see `.env.example`), read once by
@@ -293,8 +322,8 @@ Docker Compose swaps both to PostgreSQL and a real MLflow server by env alone.
 | M2 | **Metrics pipeline** | `prometheus_client` instrumentation (`/metrics`): inference counters by version and status, latency/confidence/feature histograms, HTTP histogram by route, model-info gauge; Prometheus + Grafana in Compose; provisioned dashboard; traffic simulator | **done** |
 | M3 | **Drift detection** | Evidently per-feature drift of recent `inference_logs` against the model version's own `baseline/reference.csv`; `GET /drift`, scheduled in-process job writing HTML (`GET /drift/report`) and Prometheus gauges; CLI for cron/CI; dashboard drift row | **done** |
 | M4 | **Champion / challenger** | `@challenger` shadow-scores every request; rows record both predictions and agreement; `challenger` block in the summary; shadow/agreement/latency metrics and dashboard row; `POST /model/reload` swaps versions in place after an alias change | **done** |
-| M5 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, and re-points the alias; documented runbook | next |
-| M6 | Model performance | Delayed-label endpoint (`POST /feedback`) to attach ground truth to a `request_id`; rolling accuracy in summary and Grafana | |
+| M5 | **Model performance** | `POST /feedback` attaches ground truth to a `request_id`; rows grade champion and challenger; `performance` block in the summary (overall, per class, challenger accuracy); feedback counters and a rolling-accuracy dashboard row; simulator posts true labels | **done** |
+| M6 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, decides, and re-points the alias; documented runbook | next |
 
 M1 is the smallest slice where every layer exists end to end and can be
 exercised by a test. Everything after it adds a consumer of the data M1 already

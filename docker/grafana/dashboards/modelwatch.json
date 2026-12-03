@@ -1039,6 +1039,168 @@
           }
         ]
       }
+    },
+    {
+      "id": 80,
+      "type": "stat",
+      "title": "Accuracy (labelled, 15m)",
+      "description": "Share of predictions that received ground truth via POST /feedback and were correct.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 64 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(modelwatch_feedback_total{model_version=~\"$model_version\",outcome=\"correct\"}[15m])) / sum(increase(modelwatch_feedback_total{model_version=~\"$model_version\"}[15m]))",
+          "legendFormat": "accuracy"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "noValue": "no labels yet",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#e66767", "value": null },
+              { "color": "#c98500", "value": 0.8 },
+              { "color": "#008300", "value": 0.9 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 81,
+      "type": "stat",
+      "title": "Labelled predictions (time range)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 64 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(modelwatch_feedback_total{model_version=~\"$model_version\"}[$__range]))",
+          "legendFormat": "labelled"
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "decimals": 0, "noValue": "0" },
+        "overrides": []
+      }
+    },
+    {
+      "id": 82,
+      "type": "timeseries",
+      "title": "Rolling accuracy (5m): champion vs challenger",
+      "description": "Accuracy over labelled predictions in a 5-minute rolling window. The challenger is graded on its shadow prediction for the same requests.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 64 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(modelwatch_feedback_total{model_version=~\"$model_version\",outcome=\"correct\"}[5m])) / sum(rate(modelwatch_feedback_total{model_version=~\"$model_version\"}[5m]))",
+          "legendFormat": "champion"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(modelwatch_challenger_feedback_total{outcome=\"correct\"}[5m])) / sum(rate(modelwatch_challenger_feedback_total[5m]))",
+          "legendFormat": "challenger"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": { "mode": "none" },
+            "thresholdsStyle": { "mode": "line" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "#e66767", "value": null },
+              { "color": "transparent", "value": 0.8 }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "champion" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#3987e5" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "challenger" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#d95926" } }]
+          }
+        ]
+      }
+    },
+    {
+      "id": 83,
+      "type": "timeseries",
+      "title": "Labelled outcomes per minute",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 12, "x": 0, "y": 68 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (increase(modelwatch_feedback_total{model_version=~\"$model_version\"}[1m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "options": {
+        "legend": { "displayMode": "list", "placement": "right", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "mode": "normal", "group": "A" }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "correct" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#008300" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "incorrect" },
+            "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "#e66767" } }]
+          }
+        ]
+      }
     }
   ]
 }

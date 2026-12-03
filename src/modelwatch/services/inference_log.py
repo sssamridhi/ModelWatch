@@ -75,6 +75,29 @@ class InferenceLogStore:
                 select(InferenceLog).where(InferenceLog.request_id == request_id)
             ).first()
 
+    def record_feedback(self, request_id: str, actual_label: str) -> InferenceLog | None:
+        """Attach ground truth to a logged prediction. Returns None for an unknown request id.
+
+        Grades both the champion's prediction and, when present, the challenger's shadow
+        prediction. Re-submitting feedback overwrites the previous label.
+        """
+        with self._session_factory() as session, session.begin():
+            row = session.scalars(
+                select(InferenceLog).where(InferenceLog.request_id == request_id)
+            ).first()
+            if row is None:
+                return None
+            row.actual_label = actual_label
+            row.is_correct = row.prediction == actual_label if row.prediction else None
+            row.challenger_correct = (
+                row.challenger_prediction == actual_label if row.challenger_prediction else None
+            )
+            row.feedback_at = datetime.now(timezone.utc)
+            session.flush()
+            session.refresh(row)
+            session.expunge(row)
+            return row
+
     def count(self) -> int:
         with self._session_factory() as session:
             return int(session.scalar(select(func.count(InferenceLog.id))) or 0)

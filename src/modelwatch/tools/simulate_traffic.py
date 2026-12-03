@@ -4,7 +4,8 @@ Usage:
     python -m modelwatch.tools.simulate_traffic --url http://127.0.0.1:8000 --rate 5 --duration 120
 
 Samples are real Iris rows with Gaussian noise. `--invalid-rate` injects malformed requests so
-the error metrics move; `--drift` shifts the petal features (cm) to fake an input drift.
+the error metrics move; `--drift` shifts the petal features (cm) to fake an input drift;
+`--feedback-rate` posts the true label of each sampled row to /feedback so accuracy is measured.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from modelwatch.training.data import FEATURE_NAMES, load_iris_frame
+from modelwatch.training.data import FEATURE_NAMES, TARGET_COLUMN, load_iris_frame
 
 logger = logging.getLogger(__name__)
 
@@ -37,18 +38,22 @@ class SimulationConfig:
     drift: float = 0.0  # shift added to the petal features (cm)
     seed: int = 42
     report_every: float = 5.0  # seconds between progress lines
+    feedback_rate: float = 1.0  # share of successful predictions that get their true label
 
 
 class TrafficSimulator:
     def __init__(self, config: SimulationConfig) -> None:
         self.config = config
         self.rng = random.Random(config.seed)
-        self.rows = load_iris_frame()[FEATURE_NAMES].to_dict("records")
+        self.rows = load_iris_frame().to_dict("records")
         self.status_counts: Counter[int] = Counter()
         self.prediction_counts: Counter[str] = Counter()
         self.sent = 0
+        self.labeled = 0
+        self.correct = 0
 
-    def sample(self) -> dict[str, float]:
+    def sample(self) -> tuple[dict[str, float], str]:
+        """A noisy Iris row and its true species."""
         base = self.rng.choice(self.rows)
         features = {
             name: max(0.0, float(base[name]) + self.rng.gauss(0.0, self.config.noise))
@@ -56,34 +61,54 @@ class TrafficSimulator:
         }
         for name in DRIFT_FEATURES:
             features[name] = max(0.0, features[name] + self.config.drift)
-        return features
+        return features, str(base[TARGET_COLUMN])
 
-    def payload(self) -> dict[str, dict[str, float]]:
-        features = self.sample()
+    def payload(self) -> tuple[dict[str, dict[str, float]], str]:
+        features, label = self.sample()
         if self.rng.random() < self.config.invalid_rate:
             # Drop one feature and add an unknown one: exercises the invalid_input path.
             dropped = self.rng.choice(FEATURE_NAMES)
             del features[dropped]
             features["unexpected"] = 1.0
-        return {"features": features}
+        return {"features": features}, label
 
     def send_one(self, client: httpx.Client) -> None:
         self.sent += 1
+        payload, label = self.payload()
         try:
-            response = client.post("/predict", json=self.payload(), timeout=5.0)
+            response = client.post("/predict", json=payload, timeout=5.0)
         except httpx.HTTPError as exc:
             self.status_counts[0] += 1
             logger.warning("request failed: %s", exc)
             return
         self.status_counts[response.status_code] += 1
+        if response.status_code != 200:
+            return
+        body = response.json()
+        self.prediction_counts[body["prediction"]] += 1
+        if self.rng.random() < self.config.feedback_rate:
+            self.send_feedback(client, body["request_id"], label)
+
+    def send_feedback(self, client: httpx.Client, request_id: str, label: str) -> None:
+        try:
+            response = client.post(
+                "/feedback", json={"request_id": request_id, "actual": label}, timeout=5.0
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("feedback failed: %s", exc)
+            return
         if response.status_code == 200:
-            self.prediction_counts[response.json()["prediction"]] += 1
+            self.labeled += 1
+            if response.json().get("is_correct"):
+                self.correct += 1
 
     def report(self, elapsed: float) -> None:
         statuses = " ".join(f"{code}={n}" for code, n in sorted(self.status_counts.items()))
         predictions = " ".join(f"{k}={v}" for k, v in sorted(self.prediction_counts.items()))
+        accuracy = f"{self.correct / self.labeled:.3f}" if self.labeled else "n/a"
         print(
-            f"[{elapsed:6.1f}s] sent={self.sent} status[{statuses}] predictions[{predictions}]",
+            f"[{elapsed:6.1f}s] sent={self.sent} status[{statuses}] "
+            f"predictions[{predictions}] labeled={self.labeled} accuracy={accuracy}",
             flush=True,
         )
 
@@ -120,6 +145,12 @@ def parse_args(argv: Sequence[str] | None) -> SimulationConfig:
     parser.add_argument("--noise", type=float, default=defaults.noise)
     parser.add_argument("--drift", type=float, default=defaults.drift)
     parser.add_argument("--seed", type=int, default=defaults.seed)
+    parser.add_argument(
+        "--feedback-rate",
+        type=float,
+        default=defaults.feedback_rate,
+        help="Share of successful predictions whose true label is posted to /feedback.",
+    )
     args = parser.parse_args(argv)
     return SimulationConfig(
         url=args.url,
@@ -129,6 +160,7 @@ def parse_args(argv: Sequence[str] | None) -> SimulationConfig:
         noise=args.noise,
         drift=args.drift,
         seed=args.seed,
+        feedback_rate=args.feedback_rate,
     )
 
 

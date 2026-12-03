@@ -30,6 +30,8 @@ from modelwatch.schemas import (
     ChallengerInfo,
     DriftReportResponse,
     ErrorResponse,
+    FeedbackRequest,
+    FeedbackResponse,
     HealthResponse,
     MetricsSummaryResponse,
     ModelInfoResponse,
@@ -264,6 +266,70 @@ def predict(
         confidence=result.confidence,
         probabilities=result.probabilities,
         latency_ms=result.latency_ms,
+    )
+
+
+# -- feedback -----------------------------------------------------------------------
+
+
+@router.post(
+    "/feedback",
+    response_model=FeedbackResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse},
+    },
+)
+def feedback(
+    body: FeedbackRequest,
+    log_store: InferenceLogStore = Depends(get_log_store),
+    metrics: Metrics = Depends(get_metrics),
+    state: AppState = Depends(get_state),
+) -> FeedbackResponse:
+    """Attach the true label to a past prediction. Grades champion and challenger."""
+    known_classes = state.loaded_model.class_names if state.loaded_model else None
+    if known_classes is not None and body.actual not in known_classes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"unknown label {body.actual!r}; expected one of {known_classes}",
+        )
+
+    existing = log_store.get(body.request_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown request_id {body.request_id!r}"
+        )
+    if existing.status != "ok":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="request produced no prediction; nothing to grade",
+        )
+
+    already_graded = existing.is_correct is not None
+    row = log_store.record_feedback(body.request_id, body.actual)
+    if row is None:  # raced with a delete; treat as unknown
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown request_id {body.request_id!r}"
+        )
+    if not already_graded:  # re-labelling a request must not double count
+        metrics.observe_feedback(
+            row.model_name,
+            row.model_version,
+            row.is_correct,
+            challenger_version=row.challenger_version,
+            challenger_correct=row.challenger_correct,
+        )
+    assert row.feedback_at is not None
+    return FeedbackResponse(
+        request_id=row.request_id,
+        model_version=row.model_version,
+        prediction=row.prediction,
+        actual=body.actual,
+        is_correct=row.is_correct,
+        challenger_version=row.challenger_version,
+        challenger_prediction=row.challenger_prediction,
+        challenger_correct=row.challenger_correct,
+        feedback_at=row.feedback_at,
     )
 
 

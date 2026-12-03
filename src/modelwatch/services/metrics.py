@@ -136,6 +136,20 @@ class Metrics:
             registry=reg,
         )
 
+        # Delayed ground truth (POST /feedback).
+        self.feedback = Counter(
+            "modelwatch_feedback_total",
+            "Labelled predictions by outcome; accuracy = correct / (correct + incorrect).",
+            ["model_name", "model_version", "outcome"],
+            registry=reg,
+        )
+        self.challenger_feedback = Counter(
+            "modelwatch_challenger_feedback_total",
+            "Labelled challenger shadow predictions by outcome.",
+            ["model_name", "model_version", "outcome"],
+            registry=reg,
+        )
+
         # Drift (updated by the scheduled job and by GET /drift).
         self.drift_share = Gauge(
             "modelwatch_drift_share",
@@ -243,6 +257,22 @@ class Metrics:
 
     def observe_shadow_error(self, challenger: LoadedModel) -> None:
         self.shadow_errors.labels(challenger.name, challenger.version).inc()
+
+    def observe_feedback(
+        self,
+        model_name: str,
+        model_version: str,
+        is_correct: bool | None,
+        *,
+        challenger_version: str | None = None,
+        challenger_correct: bool | None = None,
+    ) -> None:
+        if is_correct is not None:
+            outcome = "correct" if is_correct else "incorrect"
+            self.feedback.labels(model_name, model_version, outcome).inc()
+        if challenger_version is not None and challenger_correct is not None:
+            outcome = "correct" if challenger_correct else "incorrect"
+            self.challenger_feedback.labels(model_name, challenger_version, outcome).inc()
 
     # -- per-request observations --------------------------------------------------
 

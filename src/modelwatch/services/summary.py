@@ -9,7 +9,12 @@ from datetime import datetime
 import numpy as np
 
 from modelwatch.db.models import InferenceLog
-from modelwatch.schemas import ChallengerSummary, LatencyStats, MetricsSummaryResponse
+from modelwatch.schemas import (
+    ChallengerSummary,
+    LatencyStats,
+    MetricsSummaryResponse,
+    PerformanceSummary,
+)
 
 
 def latency_stats(latencies_ms: Sequence[float]) -> LatencyStats:
@@ -47,6 +52,36 @@ def challenger_summary(rows: Sequence[InferenceLog]) -> ChallengerSummary | None
     )
 
 
+def performance_summary(rows: Sequence[InferenceLog]) -> PerformanceSummary | None:
+    labeled = [r for r in rows if r.is_correct is not None]
+    if not labeled:
+        return None
+    correct = [r for r in labeled if r.is_correct]
+
+    by_class: dict[str, list[bool]] = {}
+    for row in labeled:
+        by_class.setdefault(str(row.actual_label), []).append(bool(row.is_correct))
+    per_class = {
+        label: (sum(flags) / len(flags) if flags else None)
+        for label, flags in sorted(by_class.items())
+    }
+
+    challenger_labeled = [r for r in labeled if r.challenger_correct is not None]
+    challenger_correct = [r for r in challenger_labeled if r.challenger_correct]
+
+    return PerformanceSummary(
+        labeled_count=len(labeled),
+        correct_count=len(correct),
+        accuracy=len(correct) / len(labeled),
+        per_class_accuracy=per_class,
+        challenger_labeled_count=len(challenger_labeled),
+        challenger_correct_count=len(challenger_correct),
+        challenger_accuracy=(
+            len(challenger_correct) / len(challenger_labeled) if challenger_labeled else None
+        ),
+    )
+
+
 def compute_summary(
     rows: Sequence[InferenceLog],
     *,
@@ -79,4 +114,5 @@ def compute_summary(
         model_versions=dict(sorted(model_versions.items())),
         errors_by_type=dict(sorted(errors_by_type.items())),
         challenger=challenger_summary(rows),
+        performance=performance_summary(rows),
     )

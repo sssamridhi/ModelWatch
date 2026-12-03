@@ -102,6 +102,33 @@ class LatencyStats(BaseModel):
     max: float | None = None
 
 
+class FeedbackRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=64)
+    actual: str = Field(min_length=1, max_length=64, description="The true class label.")
+
+
+class FeedbackResponse(BaseModel):
+    request_id: str
+    model_version: str
+    prediction: str | None
+    actual: str
+    is_correct: bool | None
+    challenger_version: str | None = None
+    challenger_prediction: str | None = None
+    challenger_correct: bool | None = None
+    feedback_at: datetime
+
+
+class PerformanceSummary(BaseModel):
+    labeled_count: int
+    correct_count: int
+    accuracy: float | None
+    per_class_accuracy: dict[str, float | None]
+    challenger_labeled_count: int
+    challenger_correct_count: int
+    challenger_accuracy: float | None
+
+
 class ChallengerSummary(BaseModel):
     versions: dict[str, int] = Field(description="Challenger version -> shadow-scored requests.")
     shadow_count: int
@@ -127,6 +154,9 @@ class MetricsSummaryResponse(BaseModel):
     errors_by_type: dict[str, int]
     challenger: ChallengerSummary | None = Field(
         default=None, description="Present when any request in the window was shadow-scored."
+    )
+    performance: PerformanceSummary | None = Field(
+        default=None, description="Present when any request in the window received feedback."
     )
 
 

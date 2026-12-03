@@ -48,6 +48,12 @@ class InferenceLog(Base):
     challenger_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     agreement: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
+    # Delayed ground truth attached via POST /feedback.
+    actual_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    challenger_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    feedback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     __table_args__ = (
         Index("ix_inference_logs_timestamp", "timestamp"),
         Index("ix_inference_logs_model_version", "model_version"),
