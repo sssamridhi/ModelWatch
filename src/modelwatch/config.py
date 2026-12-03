@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -56,11 +57,25 @@ def get_settings() -> Settings:
     return Settings()
 
 
+def configure_stdio() -> None:
+    """Force UTF-8 on stdout/stderr.
+
+    MLflow writes emoji to stdout when it talks to an HTTP tracking server; on a Windows
+    console with a cp1252 code page that raises UnicodeEncodeError inside `end_run`.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def configure_logging(level: str) -> None:
+    configure_stdio()
     logging.basicConfig(
         level=level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    # MLflow and SQLAlchemy are chatty at INFO.
+    # MLflow, SQLAlchemy and httpx are chatty at INFO.
     logging.getLogger("mlflow").setLevel(logging.WARNING)
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)

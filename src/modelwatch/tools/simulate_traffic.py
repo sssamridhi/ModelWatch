@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from modelwatch.config import configure_logging
 from modelwatch.training.data import FEATURE_NAMES, TARGET_COLUMN, load_iris_frame
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ def parse_args(argv: Sequence[str] | None) -> SimulationConfig:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    configure_logging("INFO")
     config = parse_args(argv)
     try:
         return TrafficSimulator(config).run()

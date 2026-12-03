@@ -74,10 +74,10 @@ Train inside the API image against the MLflow server:
 docker compose run --rm api python -m modelwatch.training.train
 ```
 
-Then restart the API so it picks up the new `champion` alias:
+Then tell the API to pick up the new `champion` alias (no restart needed):
 
 ```bash
-docker compose restart api
+curl -s -X POST http://localhost:8000/model/reload
 ```
 
 | Service | URL |
@@ -87,6 +87,13 @@ docker compose restart api
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 (anonymous viewer; admin login `admin` / `admin`) |
 | PostgreSQL | `postgresql://modelwatch:modelwatch@localhost:5432/modelwatch` |
+
+Host ports are overridable when another stack already holds one: put
+`API_PORT=8001`, `POSTGRES_PORT=5433` (also `MLFLOW_PORT`, `PROMETHEUS_PORT`,
+`GRAFANA_PORT`) in a `.env` next to `docker-compose.yml`. The MLflow server
+runs with one worker and an explicit `--allowed-hosts` list: four workers do
+not fit in a small Docker Desktop VM, and MLflow 3 rejects the in-network
+`mlflow:5000` Host header otherwise.
 
 The Grafana dashboard **ModelWatch - Model Overview** is provisioned
 automatically. Give it something to show:
