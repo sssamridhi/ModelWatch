@@ -33,6 +33,12 @@ class InferenceRecord:
     probabilities: dict[str, Any] | None = None
     error_type: str | None = None
     error_message: str | None = None
+    # Shadow scoring by the challenger, when one is loaded.
+    challenger_version: str | None = None
+    challenger_prediction: str | None = None
+    challenger_confidence: float | None = None
+    challenger_latency_ms: float | None = None
+    agreement: bool | None = None
 
 
 class InferenceLogStore:

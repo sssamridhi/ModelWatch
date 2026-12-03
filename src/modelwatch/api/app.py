@@ -12,15 +12,14 @@ from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.routing import Match
 
+from modelwatch.api.lifecycle import load_models
 from modelwatch.api.routes import router
 from modelwatch.api.state import AppState
 from modelwatch.config import Settings, configure_logging, get_settings
 from modelwatch.db.session import create_engine_from_url, init_db, make_session_factory
-from modelwatch.registry import ModelLoadError, load_model
 from modelwatch.services.drift import DriftService
 from modelwatch.services.inference_log import InferenceLogStore
 from modelwatch.services.metrics import Metrics
-from modelwatch.services.predictor import Predictor
 
 logger = logging.getLogger(__name__)
 
@@ -76,14 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             drift=DriftService(resolved_settings, log_store, metrics),
         )
 
-        try:
-            state.loaded_model = load_model(resolved_settings)
-            state.predictor = Predictor(state.loaded_model)
-        except ModelLoadError as exc:
-            # Start degraded rather than crash-loop; /health reports the reason.
-            state.model_error = str(exc)
-            logger.error("model not loaded: %s", exc)
-        state.metrics.set_model(resolved_settings.model_name, state.loaded_model)
+        load_models(state)
 
         app.state.modelwatch = state
         drift_task = asyncio.create_task(_drift_loop(state))

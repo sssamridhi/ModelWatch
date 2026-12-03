@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     model_alias: str = "champion"
     model_version: str | None = None
 
+    # Optional challenger: shadow-scores every request, never answers the client.
+    challenger_alias: str = "challenger"
+    shadow_enabled: bool = True
+
     # Inference log store (SQLAlchemy URL). SQLite for dev, PostgreSQL in Compose.
     database_url: str = "sqlite:///modelwatch.db"
 

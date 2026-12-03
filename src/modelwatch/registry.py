@@ -86,32 +86,71 @@ def _feature_names_from(model_meta: Model, sk_model: Any) -> list[str]:
     raise ModelLoadError("model has no input signature and no feature_names_in_")
 
 
-def load_model(settings: Settings) -> LoadedModel:
-    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
-    client = MlflowClient(tracking_uri=settings.mlflow_tracking_uri)
+@dataclass(frozen=True)
+class _Artifacts:
+    model: Any
+    meta: Model
+    baseline: pd.DataFrame | None
 
-    try:
-        mv = resolve_model_version(
-            client,
-            settings.model_name,
-            alias=settings.model_alias,
-            version=settings.model_version,
-        )
-    except MlflowException as exc:
-        target = settings.model_version or f"@{settings.model_alias}"
-        raise ModelLoadError(
-            f"could not resolve model {settings.model_name!r} {target}: {exc.message}"
-        ) from exc
 
-    source_uri = f"models:/{settings.model_name}/{mv.version}"
+_ARTIFACT_CACHE: dict[tuple[str, str, str], _Artifacts] = {}
+_ARTIFACT_CACHE_MAX = 8
+
+
+def _load_artifacts(client: MlflowClient, name: str, version: str, run_id: str) -> _Artifacts:
+    """Download and deserialise one model version. Cached: registry versions are immutable."""
+    key = (client.tracking_uri, name, version)
+    cached = _ARTIFACT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    source_uri = f"models:/{name}/{version}"
     try:
         sk_model = mlflow.sklearn.load_model(source_uri)
         model_meta = Model.load(source_uri)
     except (MlflowException, OSError) as exc:
         raise ModelLoadError(f"could not load {source_uri}: {exc}") from exc
-
     if not hasattr(sk_model, "predict_proba"):
         raise ModelLoadError(f"{source_uri} does not expose predict_proba")
+
+    artifacts = _Artifacts(sk_model, model_meta, load_baseline(client, run_id))
+    if len(_ARTIFACT_CACHE) >= _ARTIFACT_CACHE_MAX:
+        _ARTIFACT_CACHE.pop(next(iter(_ARTIFACT_CACHE)))
+    _ARTIFACT_CACHE[key] = artifacts
+    return artifacts
+
+
+def load_model(settings: Settings) -> LoadedModel:
+    """The champion: the version the API answers with."""
+    return load_model_version(settings, alias=settings.model_alias, version=settings.model_version)
+
+
+def load_challenger(settings: Settings) -> LoadedModel | None:
+    """The optional challenger. Missing alias is normal and returns None."""
+    if not settings.shadow_enabled:
+        return None
+    try:
+        return load_model_version(settings, alias=settings.challenger_alias, version=None)
+    except ModelLoadError as exc:
+        logger.info("no challenger loaded: %s", exc)
+        return None
+
+
+def load_model_version(settings: Settings, *, alias: str, version: str | None) -> LoadedModel:
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+    client = MlflowClient(tracking_uri=settings.mlflow_tracking_uri)
+
+    try:
+        mv = resolve_model_version(client, settings.model_name, alias=alias, version=version)
+    except MlflowException as exc:
+        target = version or f"@{alias}"
+        raise ModelLoadError(
+            f"could not resolve model {settings.model_name!r} {target}: {exc.message}"
+        ) from exc
+
+    source_uri = f"models:/{settings.model_name}/{mv.version}"
+    artifacts = _load_artifacts(client, settings.model_name, str(mv.version), mv.run_id or "")
+    sk_model, model_meta = artifacts.model, artifacts.meta
 
     training_params: dict[str, str] = {}
     training_metrics: dict[str, float] = {}
@@ -127,7 +166,7 @@ def load_model(settings: Settings) -> LoadedModel:
         model=sk_model,
         name=settings.model_name,
         version=str(mv.version),
-        alias=None if settings.model_version else settings.model_alias,
+        alias=None if version else alias,
         run_id=mv.run_id or "",
         source_uri=source_uri,
         flavor="sklearn",
@@ -136,7 +175,7 @@ def load_model(settings: Settings) -> LoadedModel:
         loaded_at=datetime.now(timezone.utc),
         training_params=training_params,
         training_metrics=training_metrics,
-        baseline=load_baseline(client, mv.run_id or ""),
+        baseline=artifacts.baseline,
     )
     logger.info(
         "loaded model %s version %s (run %s) with features %s",

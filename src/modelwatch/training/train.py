@@ -19,6 +19,9 @@ from typing import Any
 
 import mlflow
 import mlflow.sklearn
+import numpy as np
+import pandas as pd
+import sklearn
 from mlflow.models import infer_signature
 from mlflow.tracking import MlflowClient
 from sklearn.linear_model import LogisticRegression
@@ -66,6 +69,15 @@ class TrainResult:
     model_version: str
     alias: str | None
     metrics: dict[str, float]
+
+
+def model_requirements() -> list[str]:
+    """The runtime the logged model needs, pinned to what trained it."""
+    return [
+        f"scikit-learn=={sklearn.__version__}",
+        f"pandas=={pd.__version__}",
+        f"numpy=={np.__version__}",
+    ]
 
 
 def build_pipeline(config: TrainConfig) -> Pipeline:
@@ -141,6 +153,9 @@ def train(config: TrainConfig) -> TrainResult:
             signature=signature,
             input_example=data.x_train.head(3),
             registered_model_name=config.model_name,
+            # Explicit pins: reproducible environment, and skips MLflow's slow
+            # subprocess-based requirement inference.
+            pip_requirements=model_requirements(),
         )
         # Reference distribution for drift detection (M3).
         mlflow.log_text(data.train_frame.to_csv(index=False), BASELINE_ARTIFACT_PATH)

@@ -49,8 +49,20 @@ class HealthResponse(BaseModel):
     model_loaded: bool
     model_name: str
     model_version: str | None
+    challenger_loaded: bool = False
+    challenger_version: str | None = None
     database_ok: bool
     detail: str | None = None
+
+
+class ChallengerInfo(BaseModel):
+    version: str
+    alias: str | None
+    run_id: str
+    source_uri: str
+    loaded_at: datetime
+    training_params: dict[str, str]
+    training_metrics: dict[str, float]
 
 
 class ModelInfoResponse(BaseModel):
@@ -65,6 +77,21 @@ class ModelInfoResponse(BaseModel):
     loaded_at: datetime
     training_params: dict[str, str]
     training_metrics: dict[str, float]
+    challenger: ChallengerInfo | None = Field(
+        default=None, description="Shadow-scoring version, if a challenger alias resolves."
+    )
+
+
+class VersionChange(BaseModel):
+    previous_version: str | None
+    version: str | None
+    changed: bool
+
+
+class ReloadResponse(BaseModel):
+    champion: VersionChange
+    challenger: VersionChange
+    model_error: str | None = None
 
 
 class LatencyStats(BaseModel):
@@ -73,6 +100,16 @@ class LatencyStats(BaseModel):
     p99: float | None = None
     mean: float | None = None
     max: float | None = None
+
+
+class ChallengerSummary(BaseModel):
+    versions: dict[str, int] = Field(description="Challenger version -> shadow-scored requests.")
+    shadow_count: int
+    agreement_count: int
+    agreement_rate: float | None
+    latency_ms: LatencyStats
+    prediction_distribution: dict[str, int]
+    mean_confidence: float | None
 
 
 class MetricsSummaryResponse(BaseModel):
@@ -88,6 +125,9 @@ class MetricsSummaryResponse(BaseModel):
     mean_confidence: float | None
     model_versions: dict[str, int] = Field(description="Model version -> request count.")
     errors_by_type: dict[str, int]
+    challenger: ChallengerSummary | None = Field(
+        default=None, description="Present when any request in the window was shadow-scored."
+    )
 
 
 class FeatureDrift(BaseModel):

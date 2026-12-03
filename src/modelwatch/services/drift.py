@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from evidently import DataDefinition, Dataset, Report
-from evidently.metrics import ValueDrift
 
 from modelwatch.config import Settings
 from modelwatch.db.models import InferenceLog
@@ -56,6 +54,11 @@ def evidently_feature_drift(
     reference: pd.DataFrame, current: pd.DataFrame, feature_names: list[str]
 ) -> tuple[list[FeatureDrift], Any]:
     """Run Evidently per-feature drift and return typed results plus the snapshot."""
+    # Imported here: Evidently takes tens of seconds to import on some machines, and only
+    # drift runs need it. API startup and non-drift code paths stay fast.
+    from evidently import DataDefinition, Dataset, Report
+    from evidently.metrics import ValueDrift
+
     definition = DataDefinition(numerical_columns=feature_names)
     reference_ds = Dataset.from_pandas(reference[feature_names], data_definition=definition)
     current_ds = Dataset.from_pandas(current[feature_names], data_definition=definition)

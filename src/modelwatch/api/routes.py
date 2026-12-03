@@ -1,4 +1,9 @@
-"""HTTP endpoints: POST /predict, GET /health, GET /model, GET /metrics, GET /metrics/summary."""
+"""HTTP endpoints.
+
+POST /predict          GET /health      GET /model        POST /model/reload
+GET  /metrics          GET /metrics/summary
+GET  /drift            GET /drift/report
+"""
 
 from __future__ import annotations
 
@@ -18,9 +23,11 @@ from modelwatch.api.deps import (
     get_settings_dep,
     get_state,
 )
+from modelwatch.api.lifecycle import load_models
 from modelwatch.api.state import AppState
 from modelwatch.config import Settings
 from modelwatch.schemas import (
+    ChallengerInfo,
     DriftReportResponse,
     ErrorResponse,
     HealthResponse,
@@ -28,11 +35,13 @@ from modelwatch.schemas import (
     ModelInfoResponse,
     PredictRequest,
     PredictResponse,
+    ReloadResponse,
+    VersionChange,
 )
 from modelwatch.services.drift import DriftService
 from modelwatch.services.inference_log import InferenceLogStore, InferenceRecord
 from modelwatch.services.metrics import EXPOSITION_CONTENT_TYPE, Metrics
-from modelwatch.services.predictor import InvalidInputError, Predictor
+from modelwatch.services.predictor import InvalidInputError, PredictionResult, Predictor
 from modelwatch.services.summary import compute_summary
 
 logger = logging.getLogger(__name__)
@@ -50,6 +59,9 @@ _PREDICT_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# -- health / model -----------------------------------------------------------------
 
 
 @router.get("/health", response_model=HealthResponse, responses=_UNAVAILABLE)
@@ -72,14 +84,19 @@ def health(response: Response, state: AppState = Depends(get_state)) -> HealthRe
         model_loaded=model_loaded,
         model_name=state.settings.model_name,
         model_version=state.loaded_model.version if state.loaded_model else None,
+        challenger_loaded=state.challenger is not None,
+        challenger_version=state.challenger.version if state.challenger else None,
         database_ok=database_ok,
         detail=detail,
     )
 
 
 @router.get("/model", response_model=ModelInfoResponse, responses=_UNAVAILABLE)
-def model_info(predictor: Predictor = Depends(get_predictor)) -> ModelInfoResponse:
+def model_info(
+    predictor: Predictor = Depends(get_predictor), state: AppState = Depends(get_state)
+) -> ModelInfoResponse:
     loaded = predictor.loaded_model
+    challenger = state.challenger
     return ModelInfoResponse(
         name=loaded.name,
         version=loaded.version,
@@ -92,7 +109,75 @@ def model_info(predictor: Predictor = Depends(get_predictor)) -> ModelInfoRespon
         loaded_at=loaded.loaded_at,
         training_params=loaded.training_params,
         training_metrics=loaded.training_metrics,
+        challenger=(
+            ChallengerInfo(
+                version=challenger.version,
+                alias=challenger.alias,
+                run_id=challenger.run_id,
+                source_uri=challenger.source_uri,
+                loaded_at=challenger.loaded_at,
+                training_params=challenger.training_params,
+                training_metrics=challenger.training_metrics,
+            )
+            if challenger is not None
+            else None
+        ),
     )
+
+
+@router.post("/model/reload", response_model=ReloadResponse)
+def reload_models(state: AppState = Depends(get_state)) -> ReloadResponse:
+    """Re-resolve the champion and challenger aliases from MLflow without a restart.
+
+    This is how a promotion or rollback (an alias change in the registry) reaches a
+    running API.
+    """
+    previous_champion = state.loaded_model.version if state.loaded_model else None
+    previous_challenger = state.challenger.version if state.challenger else None
+    load_models(state)
+    champion = state.loaded_model.version if state.loaded_model else None
+    challenger = state.challenger.version if state.challenger else None
+    return ReloadResponse(
+        champion=VersionChange(
+            previous_version=previous_champion,
+            version=champion,
+            changed=previous_champion != champion,
+        ),
+        challenger=VersionChange(
+            previous_version=previous_challenger,
+            version=challenger,
+            changed=previous_challenger != challenger,
+        ),
+        model_error=state.model_error,
+    )
+
+
+# -- predict ------------------------------------------------------------------------
+
+
+def _shadow_score(
+    state: AppState, features: dict[str, float], champion_result: PredictionResult
+) -> dict[str, Any]:
+    """Run the challenger on the same input. Failures are counted, never surfaced."""
+    challenger = state.challenger
+    predictor = state.challenger_predictor
+    if challenger is None or predictor is None or state.loaded_model is None:
+        return {}
+    try:
+        shadow = predictor.predict(features)
+    except Exception:  # the challenger must never break the champion's response
+        logger.exception("challenger %s failed to score", challenger.version)
+        state.metrics.observe_shadow_error(challenger)
+        return {}
+    agreement = shadow.prediction == champion_result.prediction
+    state.metrics.observe_shadow(state.loaded_model, challenger, shadow, agreement=agreement)
+    return {
+        "challenger_version": challenger.version,
+        "challenger_prediction": shadow.prediction,
+        "challenger_confidence": shadow.confidence,
+        "challenger_latency_ms": shadow.latency_ms,
+        "agreement": agreement,
+    }
 
 
 @router.post("/predict", response_model=PredictResponse, responses=_PREDICT_RESPONSES)
@@ -101,6 +186,7 @@ def predict(
     predictor: Predictor = Depends(get_predictor),
     log_store: InferenceLogStore = Depends(get_log_store),
     metrics: Metrics = Depends(get_metrics),
+    state: AppState = Depends(get_state),
 ) -> PredictResponse:
     request_id = uuid4().hex
     timestamp = _utcnow()
@@ -149,6 +235,7 @@ def predict(
         ) from exc
 
     metrics.observe_prediction(loaded, result)
+    shadow = _shadow_score(state, result.input_features, result)
     metrics.observe_log_write(
         log_store.write(
             InferenceRecord(
@@ -163,6 +250,7 @@ def predict(
                 confidence=result.confidence,
                 probabilities=result.probabilities,
                 status="ok",
+                **shadow,
             )
         )
     )
@@ -179,6 +267,9 @@ def predict(
     )
 
 
+# -- metrics ------------------------------------------------------------------------
+
+
 @router.get(
     "/metrics",
     summary="Prometheus exposition",
@@ -187,6 +278,24 @@ def predict(
 )
 def prometheus_metrics(metrics: Metrics = Depends(get_metrics)) -> Response:
     return Response(content=metrics.render(), media_type=EXPOSITION_CONTENT_TYPE)
+
+
+@router.get("/metrics/summary", response_model=MetricsSummaryResponse)
+def metrics_summary(
+    window_minutes: int | None = Query(
+        default=None, ge=1, le=60 * 24 * 30, description="Look-back window in minutes."
+    ),
+    log_store: InferenceLogStore = Depends(get_log_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> MetricsSummaryResponse:
+    window = window_minutes or settings.summary_window_minutes
+    until = _utcnow()
+    since = until - timedelta(minutes=window)
+    rows = log_store.fetch_window(since, until)
+    return compute_summary(rows, window_minutes=window, since=since, until=until)
+
+
+# -- drift --------------------------------------------------------------------------
 
 
 @router.get("/drift", response_model=DriftReportResponse, responses=_UNAVAILABLE)
@@ -215,18 +324,3 @@ def drift_report(drift_service: DriftService = Depends(get_drift_service)) -> Fi
             detail="no drift report written yet; the scheduled job writes one each interval",
         )
     return FileResponse(path, media_type="text/html")
-
-
-@router.get("/metrics/summary", response_model=MetricsSummaryResponse)
-def metrics_summary(
-    window_minutes: int | None = Query(
-        default=None, ge=1, le=60 * 24 * 30, description="Look-back window in minutes."
-    ),
-    log_store: InferenceLogStore = Depends(get_log_store),
-    settings: Settings = Depends(get_settings_dep),
-) -> MetricsSummaryResponse:
-    window = window_minutes or settings.summary_window_minutes
-    until = _utcnow()
-    since = until - timedelta(minutes=window)
-    rows = log_store.fetch_window(since, until)
-    return compute_summary(rows, window_minutes=window, since=since, until=until)

@@ -97,6 +97,45 @@ class Metrics:
             registry=reg,
         )
 
+        # Challenger shadow scoring.
+        self.challenger_loaded = Gauge(
+            "modelwatch_challenger_loaded",
+            "1 when a challenger version is loaded and shadow-scoring, else 0.",
+            ["model_name"],
+            registry=reg,
+        )
+        self.challenger_info = Gauge(
+            "modelwatch_challenger_info",
+            "Challenger version currently shadow-scoring. Value is always 1.",
+            ["model_name", "model_version", "alias", "run_id"],
+            registry=reg,
+        )
+        self.shadow_predictions = Counter(
+            "modelwatch_shadow_predictions_total",
+            "Requests shadow-scored by the challenger, by agreement with the champion.",
+            ["model_name", "champion_version", "challenger_version", "agreement"],
+            registry=reg,
+        )
+        self.challenger_latency = Histogram(
+            "modelwatch_challenger_latency_seconds",
+            "Challenger inference time only (predict_proba).",
+            ["model_name", "model_version"],
+            buckets=LATENCY_BUCKETS,
+            registry=reg,
+        )
+        self.challenger_predictions = Counter(
+            "modelwatch_challenger_predictions_total",
+            "Challenger predictions by predicted class.",
+            ["model_name", "model_version", "prediction"],
+            registry=reg,
+        )
+        self.shadow_errors = Counter(
+            "modelwatch_shadow_errors_total",
+            "Challenger inference failures (never affect the client response).",
+            ["model_name", "model_version"],
+            registry=reg,
+        )
+
         # Drift (updated by the scheduled job and by GET /drift).
         self.drift_share = Gauge(
             "modelwatch_drift_share",
@@ -147,8 +186,10 @@ class Metrics:
         """Record which model (if any) is being served and pre-create its label sets.
 
         Pre-creating the counters makes `rate()` return 0 rather than "no data" before
-        the first request of each kind arrives.
+        the first request of each kind arrives. Safe to call again after a reload: the
+        info gauge is cleared so only the live version reads 1.
         """
+        self.model_info.clear()
         if loaded is None:
             self.model_loaded.labels(model_name=model_name).set(0)
             return
@@ -166,6 +207,42 @@ class Metrics:
             self.predictions.labels(loaded.name, loaded.version, class_name)
         for result in LOG_WRITE_RESULTS:
             self.log_writes.labels(result)
+
+    def set_challenger(self, model_name: str, loaded: LoadedModel | None) -> None:
+        self.challenger_info.clear()
+        if loaded is None:
+            self.challenger_loaded.labels(model_name=model_name).set(0)
+            return
+        self.challenger_loaded.labels(model_name=loaded.name).set(1)
+        self.challenger_info.labels(
+            model_name=loaded.name,
+            model_version=loaded.version,
+            alias=loaded.alias or "",
+            run_id=loaded.run_id,
+        ).set(1)
+        for class_name in loaded.class_names:
+            self.challenger_predictions.labels(loaded.name, loaded.version, class_name)
+
+    def observe_shadow(
+        self,
+        champion: LoadedModel,
+        challenger: LoadedModel,
+        result: PredictionResult,
+        *,
+        agreement: bool,
+    ) -> None:
+        self.shadow_predictions.labels(
+            champion.name, champion.version, challenger.version, str(agreement).lower()
+        ).inc()
+        self.challenger_latency.labels(challenger.name, challenger.version).observe(
+            result.latency_ms / 1000.0
+        )
+        self.challenger_predictions.labels(
+            challenger.name, challenger.version, result.prediction
+        ).inc()
+
+    def observe_shadow_error(self, challenger: LoadedModel) -> None:
+        self.shadow_errors.labels(challenger.name, challenger.version).inc()
 
     # -- per-request observations --------------------------------------------------
 

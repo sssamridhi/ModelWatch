@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -40,6 +40,13 @@ class InferenceLog(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)  # "ok" | "error"
     error_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Shadow scoring by the challenger version (null when no challenger was loaded).
+    challenger_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    challenger_prediction: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    challenger_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    challenger_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    agreement: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         Index("ix_inference_logs_timestamp", "timestamp"),

@@ -24,3 +24,5 @@ class AppState:
     loaded_model: LoadedModel | None = None
     predictor: Predictor | None = None
     model_error: str | None = None
+    challenger: LoadedModel | None = None
+    challenger_predictor: Predictor | None = None

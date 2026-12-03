@@ -8,12 +8,14 @@ metrics. Drift detection, champion/challenger and rollback are on the
 
 The infrastructure is the project. The model is Iris.
 
-**Current milestone: M3** — M1 trained, registered (MLflow), served
+**Current milestone: M4** — M1 trained, registered (MLflow), served
 (`/predict`, `/health`, `/model`, `/metrics/summary`) and logged every
 inference to SQL. M2 added Prometheus instrumentation (`/metrics`), Prometheus
 and Grafana in Compose with a provisioned dashboard, and a traffic simulator.
-M3 adds Evidently drift detection against each model version's training
+M3 added Evidently drift detection against each model version's training
 baseline (`/drift`, scheduled HTML reports, drift gauges and dashboard row).
+M4 adds champion/challenger shadow scoring with agreement reporting and
+`POST /model/reload` for promotions and rollbacks without a restart.
 See [docs/architecture.md](docs/architecture.md).
 
 ## Stack
@@ -93,7 +95,8 @@ docker compose run --rm api python -m modelwatch.tools.simulate_traffic --url ht
 |---|---|---|
 | `POST` | `/predict` | Classify one feature vector. Returns prediction, confidence, class probabilities, model version, inference latency and a `request_id`. |
 | `GET` | `/health` | 200 when the model is loaded and the log store answers; 503 with a reason otherwise. |
-| `GET` | `/model` | Name, version, alias, run id, feature/class names and the training params/metrics of the model being served. |
+| `GET` | `/model` | Name, version, alias, run id, feature/class names and the training params/metrics of the model being served, plus the challenger version if one is loaded. |
+| `POST` | `/model/reload` | Re-resolve the champion and challenger aliases from MLflow and swap them in without a restart. Returns what changed. |
 | `GET` | `/metrics` | Prometheus exposition (see below). |
 | `GET` | `/drift?window_minutes=60` | Per-feature drift of recent inputs vs the served model's training baseline (Evidently, KS test). Status `ok`, `drift_detected`, `insufficient_data` or `no_baseline`. |
 | `GET` | `/drift/report` | Latest Evidently HTML report written by the scheduled drift job. |
@@ -130,6 +133,27 @@ python -m modelwatch.tools.simulate_traffic --url http://127.0.0.1:8000 --rate 5
 python -m modelwatch.tools.simulate_traffic --drift 1.5 --duration 120
 ```
 
+## Champion / challenger
+
+Register a second version under the `challenger` alias and the API shadow-scores
+every request with it. The client only ever sees the champion; the inference
+log records both predictions and whether they agreed, the summary gains a
+`challenger` block (agreement rate, latency, distribution), and the dashboard
+shows agreement over time plus champion vs challenger latency.
+
+```bash
+python -m modelwatch.training.train --C 0.05 --alias challenger
+```
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/model/reload
+```
+
+Promotion is an alias change followed by a reload. Point `champion` at the
+challenger's version in the MLflow UI (or with `MlflowClient.set_registered_model_alias`)
+and call `/model/reload`; the old champion is gone from the response, and the
+challenger slot empties until a new challenger is aliased.
+
 ## Drift detection
 
 Each training run logs its training frame as `baseline/reference.csv`. The API
@@ -165,8 +189,9 @@ features do not.
 
 Environment variables, with defaults in [.env.example](.env.example):
 `MLFLOW_TRACKING_URI`, `MLFLOW_EXPERIMENT`, `MODEL_NAME`, `MODEL_ALIAS`,
-`MODEL_VERSION`, `DATABASE_URL`, `DRIFT_WINDOW_MINUTES`, `DRIFT_MIN_ROWS`,
-`DRIFT_INTERVAL_SECONDS`, `DRIFT_REPORT_DIR`, `LOG_LEVEL`.
+`MODEL_VERSION`, `CHALLENGER_ALIAS`, `SHADOW_ENABLED`, `DATABASE_URL`,
+`DRIFT_WINDOW_MINUTES`, `DRIFT_MIN_ROWS`, `DRIFT_INTERVAL_SECONDS`,
+`DRIFT_REPORT_DIR`, `LOG_LEVEL`.
 
 ## Development
 

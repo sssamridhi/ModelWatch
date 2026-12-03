@@ -61,10 +61,11 @@ ModelWatch/
 │   ├── schemas.py                 # Typed request/response models (pydantic)
 │   ├── registry.py                # Resolve + load a model version from MLflow
 │   ├── api/
-│   │   ├── app.py                 # FastAPI app factory + lifespan (loads model, inits DB)
-│   │   ├── state.py               # AppState: settings, engine, log store, loaded model
+│   │   ├── app.py                 # FastAPI app factory + lifespan (DB, models, drift job)
+│   │   ├── lifecycle.py           # load_models(): resolve champion + challenger, swap in
+│   │   ├── state.py               # AppState: settings, engine, log store, metrics, models
 │   │   ├── deps.py                # Dependency accessors (predictor, log store, settings)
-│   │   └── routes.py              # /predict /health /model /metrics/summary
+│   │   └── routes.py              # /predict /health /model /model/reload /metrics /drift
 │   ├── db/
 │   │   ├── models.py              # SQLAlchemy ORM: InferenceLog
 │   │   └── session.py             # engine/session factory (SQLite dev, Postgres prod)
@@ -226,6 +227,41 @@ Drift metrics: `modelwatch_drift_share`, `modelwatch_dataset_drift`,
 the dataset state, drifted share, window size, run age, per-feature p-values
 against the 0.05 line, and a per-feature drift state timeline.
 
+### 3.7 Champion / challenger and hot reload
+
+```
+registry aliases:   @champion -> v1        @challenger -> v2
+                         │                       │
+   startup / POST /model/reload: lifecycle.load_models(state)
+                         │                       │
+                         ▼                       ▼
+                 Predictor (answers)     Predictor (shadow only)
+                         │                       │
+ POST /predict ─► champion result ─► challenger scores the same input
+                         │                       │  (failure counted, never surfaced)
+                         ▼                       ▼
+                 PredictResponse        InferenceLog row gains challenger_version,
+                 (champion only)        challenger_prediction/confidence/latency, agreement
+```
+
+The challenger never answers a client. Every successful champion prediction is
+re-scored by the challenger on the same features; the row records both and
+whether they agreed. `GET /metrics/summary` adds a `challenger` block
+(versions, shadow count, agreement rate, latency percentiles, prediction
+distribution, mean confidence); Prometheus adds
+`modelwatch_shadow_predictions_total{champion_version,challenger_version,agreement}`,
+`modelwatch_challenger_latency_seconds`, `modelwatch_challenger_predictions_total`,
+`modelwatch_challenger_info`, `modelwatch_challenger_loaded` and
+`modelwatch_shadow_errors_total`. If the challenger alias resolves to the
+champion's own version, shadow scoring is switched off rather than scoring the
+same model twice.
+
+`POST /model/reload` re-resolves both aliases and swaps predictors in place, so
+a promotion or rollback is an alias change in MLflow followed by one request.
+The info gauges are cleared on reload so only the live versions read 1. Loaded
+artifacts are cached per version (versions are immutable), so reloading a
+version seen before is instant.
+
 ## 4. Configuration
 
 All settings are environment variables (see `.env.example`), read once by
@@ -238,6 +274,8 @@ All settings are environment variables (see `.env.example`), read once by
 | `MODEL_NAME` | `modelwatch-iris-classifier` | Registered model name |
 | `MODEL_ALIAS` | `champion` | Alias the API serves |
 | `MODEL_VERSION` | unset | Pin an explicit version instead of the alias |
+| `CHALLENGER_ALIAS` | `challenger` | Alias shadow-scored on every request (optional) |
+| `SHADOW_ENABLED` | `true` | Set `false` to never load a challenger |
 | `DATABASE_URL` | `sqlite:///modelwatch.db` | Inference log store |
 | `DRIFT_WINDOW_MINUTES` | `60` | Look-back window for drift runs |
 | `DRIFT_MIN_ROWS` | `20` | Minimum successful predictions before a verdict |
@@ -254,8 +292,8 @@ Docker Compose swaps both to PostgreSQL and a real MLflow server by env alone.
 | M1 | **Serve + track + log** | Reproducible training -> MLflow registry; API with `/predict`, `/health`, `/model`, `/metrics/summary`; typed schemas; inference logging to SQL; tests; Dockerfile + Compose (postgres, mlflow, api); CI | **done** |
 | M2 | **Metrics pipeline** | `prometheus_client` instrumentation (`/metrics`): inference counters by version and status, latency/confidence/feature histograms, HTTP histogram by route, model-info gauge; Prometheus + Grafana in Compose; provisioned dashboard; traffic simulator | **done** |
 | M3 | **Drift detection** | Evidently per-feature drift of recent `inference_logs` against the model version's own `baseline/reference.csv`; `GET /drift`, scheduled in-process job writing HTML (`GET /drift/report`) and Prometheus gauges; CLI for cron/CI; dashboard drift row | **done** |
-| M4 | Champion / challenger | Load `@champion` and `@challenger`; shadow-score every request with the challenger; log both; compare agreement and latency in the summary | next |
-| M5 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, and re-points the alias; documented runbook | |
+| M4 | **Champion / challenger** | `@challenger` shadow-scores every request; rows record both predictions and agreement; `challenger` block in the summary; shadow/agreement/latency metrics and dashboard row; `POST /model/reload` swaps versions in place after an alias change | **done** |
+| M5 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, and re-points the alias; documented runbook | next |
 | M6 | Model performance | Delayed-label endpoint (`POST /feedback`) to attach ground truth to a `request_id`; rolling accuracy in summary and Grafana | |
 
 M1 is the smallest slice where every layer exists end to end and can be

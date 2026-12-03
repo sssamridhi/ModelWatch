@@ -14,6 +14,7 @@ from modelwatch.training.train import TrainConfig, TrainResult, train
 
 TEST_MODEL_NAME = "test-iris-classifier"
 TEST_ALIAS = "champion"
+TEST_CHALLENGER_ALIAS = "challenger"
 
 VALID_FEATURES = {
     "sepal_length": 5.1,
@@ -54,13 +55,31 @@ def trained(train_config: TrainConfig) -> TrainResult:
     return train(train_config)
 
 
+@pytest.fixture(scope="session")
+def challenger(trained: TrainResult, train_config: TrainConfig) -> TrainResult:
+    """A second, more regularised version registered under the challenger alias."""
+    config = TrainConfig(
+        tracking_uri=train_config.tracking_uri,
+        experiment=train_config.experiment,
+        model_name=train_config.model_name,
+        alias=TEST_CHALLENGER_ALIAS,
+        artifact_location=train_config.artifact_location,
+        c=0.05,
+        seed=7,
+    )
+    return train(config)
+
+
 @pytest.fixture
-def settings(trained: TrainResult, tracking_uri: str, tmp_path: Path) -> Settings:
+def settings(
+    trained: TrainResult, challenger: TrainResult, tracking_uri: str, tmp_path: Path
+) -> Settings:
     return Settings(
         _env_file=None,  # type: ignore[call-arg]
         mlflow_tracking_uri=tracking_uri,
         model_name=trained.model_name,
         model_alias=TEST_ALIAS,
+        challenger_alias=TEST_CHALLENGER_ALIAS,
         database_url=sqlite_url(tmp_path / "inference.db"),
         log_level="WARNING",
         drift_interval_seconds=0,  # no background job in tests

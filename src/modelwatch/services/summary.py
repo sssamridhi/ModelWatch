@@ -9,7 +9,7 @@ from datetime import datetime
 import numpy as np
 
 from modelwatch.db.models import InferenceLog
-from modelwatch.schemas import LatencyStats, MetricsSummaryResponse
+from modelwatch.schemas import ChallengerSummary, LatencyStats, MetricsSummaryResponse
 
 
 def latency_stats(latencies_ms: Sequence[float]) -> LatencyStats:
@@ -23,6 +23,27 @@ def latency_stats(latencies_ms: Sequence[float]) -> LatencyStats:
         p99=float(p99),
         mean=float(arr.mean()),
         max=float(arr.max()),
+    )
+
+
+def challenger_summary(rows: Sequence[InferenceLog]) -> ChallengerSummary | None:
+    shadowed = [r for r in rows if r.status == "ok" and r.challenger_version is not None]
+    if not shadowed:
+        return None
+    agreements = [r for r in shadowed if r.agreement]
+    latencies = [r.challenger_latency_ms for r in shadowed if r.challenger_latency_ms is not None]
+    confidences = [r.challenger_confidence for r in shadowed if r.challenger_confidence is not None]
+    distribution = Counter(
+        r.challenger_prediction for r in shadowed if r.challenger_prediction is not None
+    )
+    return ChallengerSummary(
+        versions=dict(sorted(Counter(str(r.challenger_version) for r in shadowed).items())),
+        shadow_count=len(shadowed),
+        agreement_count=len(agreements),
+        agreement_rate=len(agreements) / len(shadowed),
+        latency_ms=latency_stats(latencies),
+        prediction_distribution=dict(sorted(distribution.items())),
+        mean_confidence=(float(np.mean(confidences)) if confidences else None),
     )
 
 
@@ -57,4 +78,5 @@ def compute_summary(
         mean_confidence=(float(np.mean(confidences)) if confidences else None),
         model_versions=dict(sorted(model_versions.items())),
         errors_by_type=dict(sorted(errors_by_type.items())),
+        challenger=challenger_summary(rows),
     )
