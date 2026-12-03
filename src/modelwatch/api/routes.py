@@ -1,7 +1,7 @@
 """HTTP endpoints.
 
 POST /predict          GET /health      GET /model        POST /model/reload
-GET  /metrics          GET /metrics/summary
+POST /feedback         GET /metrics     GET /metrics/summary
 GET  /drift            GET /drift/report
 """
 
@@ -351,13 +351,17 @@ def metrics_summary(
     window_minutes: int | None = Query(
         default=None, ge=1, le=60 * 24 * 30, description="Look-back window in minutes."
     ),
+    model_version: str | None = Query(
+        default=None,
+        description="Only rows served by this model version (compare before/after a swap).",
+    ),
     log_store: InferenceLogStore = Depends(get_log_store),
     settings: Settings = Depends(get_settings_dep),
 ) -> MetricsSummaryResponse:
     window = window_minutes or settings.summary_window_minutes
     until = _utcnow()
     since = until - timedelta(minutes=window)
-    rows = log_store.fetch_window(since, until)
+    rows = log_store.fetch_window(since, until, model_version=model_version)
     return compute_summary(rows, window_minutes=window, since=since, until=until)
 
 

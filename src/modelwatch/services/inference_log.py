@@ -55,12 +55,16 @@ class InferenceLogStore:
             logger.exception("failed to write inference log for request %s", record.request_id)
             return False
 
-    def fetch_window(self, since: datetime, until: datetime) -> list[InferenceLog]:
+    def fetch_window(
+        self, since: datetime, until: datetime, *, model_version: str | None = None
+    ) -> list[InferenceLog]:
         stmt = (
             select(InferenceLog)
             .where(InferenceLog.timestamp >= since, InferenceLog.timestamp <= until)
             .order_by(InferenceLog.timestamp)
         )
+        if model_version is not None:
+            stmt = stmt.where(InferenceLog.model_version == model_version)
         with self._session_factory() as session:
             rows = list(session.scalars(stmt))
         for row in rows:

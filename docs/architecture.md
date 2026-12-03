@@ -55,7 +55,8 @@ The API never writes to MLflow. Training never touches `inference_logs`.
 ```
 ModelWatch/
 ├── docs/
-│   └── architecture.md            # this file
+│   ├── architecture.md            # this file
+│   └── runbooks/rollback.md       # operator procedure for rolling back a bad model
 ├── src/modelwatch/
 │   ├── config.py                  # Settings (pydantic-settings), all env-driven
 │   ├── schemas.py                 # Typed request/response models (pydantic)
@@ -76,8 +77,9 @@ ModelWatch/
 │   │   ├── drift.py               # Evidently drift: window framing, typed report, HTML, metrics
 │   │   └── summary.py             # aggregate metrics over a time window
 │   ├── tools/
-│   │   ├── simulate_traffic.py    # load generator: noisy Iris rows, invalid requests, drift shift
-│   │   └── drift_report.py        # CLI drift run (for cron/CI); exit 2 when drift detected
+│   │   ├── simulate_traffic.py    # load generator: noisy Iris rows, invalid requests, drift, labels
+│   │   ├── drift_report.py        # CLI drift run (for cron/CI); exit 2 when drift detected
+│   │   └── rollback_simulation.py # promote degraded model -> observe -> policy -> roll back
 │   └── training/
 │       ├── data.py                # deterministic dataset loading + split
 │       └── train.py               # reproducible training + MLflow logging + registration
@@ -291,6 +293,32 @@ fair comparison a shadow deployment allows. The traffic simulator knows each
 sampled row's true species and posts it (`--feedback-rate`, default 1.0) so the
 performance row fills in without manual labelling.
 
+### 3.9 Rollback (runbook + rehearsal)
+
+```
+ operator / rollback_simulation.py
+        │
+        │ 1. GET /model                      -> previous champion version
+        │ 2. train --label-noise 0.8         -> degraded version (registered, no alias)
+        │ 3. set alias champion=degraded ; POST /model/reload     "bad deploy"
+        │ 4. labelled traffic (simulate_traffic, feedback_rate=1)
+        │ 5. GET /metrics/summary?model_version=degraded , GET /drift
+        │         └─► should_rollback(summary, drift, thresholds)
+        │                 accuracy < 0.85 over >= 20 labels · mean confidence < 0.6
+        │                 error rate > 0.5 · dataset drift          (any one fires)
+        │ 6. set alias champion=previous ; POST /model/reload ; GET /model == previous
+        ▼
+ JSON report: versions, decision + reasons + signals, timestamped steps
+```
+
+The policy is a pure function over the two API bodies so it can be unit-tested
+and reused by an alerting job. The summary's `model_version` filter matters:
+without it the previous champion's recent traffic would dilute the degraded
+version's accuracy and delay the decision. The simulation restores the
+previous champion in a `finally` block, so a crash mid-rehearsal cannot leave
+the bad model live. See [runbooks/rollback.md](runbooks/rollback.md) for the
+manual procedure and the signal table.
+
 ## 4. Configuration
 
 All settings are environment variables (see `.env.example`), read once by
@@ -323,7 +351,7 @@ Docker Compose swaps both to PostgreSQL and a real MLflow server by env alone.
 | M3 | **Drift detection** | Evidently per-feature drift of recent `inference_logs` against the model version's own `baseline/reference.csv`; `GET /drift`, scheduled in-process job writing HTML (`GET /drift/report`) and Prometheus gauges; CLI for cron/CI; dashboard drift row | **done** |
 | M4 | **Champion / challenger** | `@challenger` shadow-scores every request; rows record both predictions and agreement; `challenger` block in the summary; shadow/agreement/latency metrics and dashboard row; `POST /model/reload` swaps versions in place after an alias change | **done** |
 | M5 | **Model performance** | `POST /feedback` attaches ground truth to a `request_id`; rows grade champion and challenger; `performance` block in the summary (overall, per class, challenger accuracy); feedback counters and a rolling-accuracy dashboard row; simulator posts true labels | **done** |
-| M6 | Rollback simulation | Script that promotes a deliberately degraded model, watches drift/performance signals, decides, and re-points the alias; documented runbook | next |
+| M6 | **Rollback simulation** | `--label-noise` trains a knowingly degraded model; `tools/rollback_simulation.py` promotes it (alias + reload), sends labelled traffic, reads that version's `/metrics/summary` (`model_version` filter) and `/drift`, applies `should_rollback`, restores the previous champion and verifies; [runbook](runbooks/rollback.md) | **done** |
 
 M1 is the smallest slice where every layer exists end to end and can be
 exercised by a test. Everything after it adds a consumer of the data M1 already

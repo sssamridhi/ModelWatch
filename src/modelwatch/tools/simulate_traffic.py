@@ -112,23 +112,26 @@ class TrafficSimulator:
             flush=True,
         )
 
-    def run(self) -> int:
+    def run(self, client: httpx.Client | None = None) -> int:
+        """Send traffic until `duration` elapses. Pass `client` to reuse one (e.g. a TestClient)."""
+        if client is None:
+            with httpx.Client(base_url=self.config.url) as owned:
+                return self.run(owned)
         interval = 1.0 / self.config.rate if self.config.rate > 0 else 0.0
         started = time.monotonic()
         next_report = started + self.config.report_every
         next_send = started
-        with httpx.Client(base_url=self.config.url) as client:
-            while True:
-                now = time.monotonic()
-                if self.config.duration and now - started >= self.config.duration:
-                    break
-                if now >= next_send:
-                    self.send_one(client)
-                    next_send += interval
-                if now >= next_report:
-                    self.report(now - started)
-                    next_report += self.config.report_every
-                time.sleep(min(0.005, max(0.0, next_send - time.monotonic())))
+        while True:
+            now = time.monotonic()
+            if self.config.duration and now - started >= self.config.duration:
+                break
+            if now >= next_send:
+                self.send_one(client)
+                next_send += interval
+            if now >= next_report:
+                self.report(now - started)
+                next_report += self.config.report_every
+            time.sleep(min(0.005, max(0.0, next_send - time.monotonic())))
         self.report(time.monotonic() - started)
         return 0 if self.status_counts.get(0, 0) == 0 else 1
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from mlflow.tracking import MlflowClient
 
 from modelwatch.training.data import FEATURE_NAMES, load_dataset
@@ -12,6 +13,7 @@ from modelwatch.training.train import (
     TrainConfig,
     TrainResult,
     build_pipeline,
+    corrupt_labels,
     evaluate,
 )
 
@@ -52,3 +54,18 @@ def test_train_registers_and_aliases_model(
 
     artifact_paths = {a.path for a in client.list_artifacts(trained.run_id, "baseline")}
     assert BASELINE_ARTIFACT_PATH in artifact_paths
+
+
+def test_corrupt_labels_shifts_a_seeded_share() -> None:
+    data = load_dataset(test_size=0.25, seed=42)
+    shifted = corrupt_labels(data.y_train, 0.8, data.class_names, seed=1)
+
+    assert len(shifted) == len(data.y_train)
+    changed = int((shifted.values != data.y_train.values).sum())
+    assert changed == round(0.8 * len(data.y_train))
+    assert set(shifted.unique()) <= set(data.class_names)
+    # Deterministic for a seed, and a no-op at zero noise.
+    assert shifted.equals(corrupt_labels(data.y_train, 0.8, data.class_names, seed=1))
+    assert corrupt_labels(data.y_train, 0.0, data.class_names, seed=1) is data.y_train
+    with pytest.raises(ValueError):
+        corrupt_labels(data.y_train, 1.5, data.class_names, seed=1)

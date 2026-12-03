@@ -3,21 +3,25 @@
 An ML observability platform. A deliberately simple scikit-learn classifier is
 served through a FastAPI service while the platform tracks model versions,
 logs every inference, and exposes latency, error and prediction-distribution
-metrics. Drift detection, champion/challenger and rollback are on the
-[milestone plan](docs/architecture.md#5-milestone-plan).
+metrics, detects input drift, shadow-scores a challenger, measures accuracy
+from delayed labels, and rehearses a rollback end to end. All six milestones of
+the [plan](docs/architecture.md#5-milestone-plan) are done.
 
 The infrastructure is the project. The model is Iris.
 
-**Current milestone: M5** — M1 trained, registered (MLflow), served
+**Current milestone: M6 (final)** — M1 trained, registered (MLflow), served
 (`/predict`, `/health`, `/model`, `/metrics/summary`) and logged every
 inference to SQL. M2 added Prometheus instrumentation (`/metrics`), Prometheus
 and Grafana in Compose with a provisioned dashboard, and a traffic simulator.
 M3 added Evidently drift detection against each model version's training
 baseline (`/drift`, scheduled HTML reports, drift gauges and dashboard row).
 M4 added champion/challenger shadow scoring with agreement reporting and
-`POST /model/reload` for promotions and rollbacks without a restart. M5 adds
+`POST /model/reload` for promotions and rollbacks without a restart. M5 added
 delayed ground truth (`POST /feedback`) so champion and challenger accuracy are
-measured on live traffic.
+measured on live traffic. M6 adds the rollback rehearsal: a script that
+promotes a deliberately degraded model, watches the signals, applies a rollback
+policy and restores the previous champion, plus the
+[rollback runbook](docs/runbooks/rollback.md).
 See [docs/architecture.md](docs/architecture.md).
 
 ## Stack
@@ -103,7 +107,7 @@ docker compose run --rm api python -m modelwatch.tools.simulate_traffic --url ht
 | `GET` | `/metrics` | Prometheus exposition (see below). |
 | `GET` | `/drift?window_minutes=60` | Per-feature drift of recent inputs vs the served model's training baseline (Evidently, KS test). Status `ok`, `drift_detected`, `insufficient_data` or `no_baseline`. |
 | `GET` | `/drift/report` | Latest Evidently HTML report written by the scheduled drift job. |
-| `GET` | `/metrics/summary?window_minutes=60` | Inference count, error count/rate, latency p50/p95/p99/mean/max, prediction distribution, mean confidence, versions seen, challenger agreement and, once labels arrive, accuracy (overall, per class, challenger), computed from the inference log. |
+| `GET` | `/metrics/summary?window_minutes=60&model_version=` | Inference count, error count/rate, latency p50/p95/p99/mean/max, prediction distribution, mean confidence, versions seen, challenger agreement and, once labels arrive, accuracy (overall, per class, challenger), computed from the inference log. |
 
 Every request that reaches the model becomes one row in `inference_logs`:
 request id, timestamp, model name and version, inference latency, raw input,
@@ -201,10 +205,30 @@ features do not.
   the `champion` alias at the new version. The training frame is logged as
   `baseline/reference.csv` for drift comparison later.
 - The API loads `models:/<MODEL_NAME>@<MODEL_ALIAS>` at startup. To roll back,
-  re-point the alias in MLflow and restart the API. Set `MODEL_VERSION` to pin
-  an explicit version.
+  re-point the alias in MLflow and `POST /model/reload`. Set `MODEL_VERSION` to
+  pin an explicit version.
 - `--seed`, `--C`, `--test-size` and `--max-iter` control training; the same
-  arguments produce the same model and metrics.
+  arguments produce the same model and metrics. `--label-noise 0.8` shifts a
+  seeded share of training labels to produce a knowingly bad model for
+  rollback rehearsals.
+
+## Rollback rehearsal
+
+The [runbook](docs/runbooks/rollback.md) is what an operator does by hand. The
+simulation does the same steps against a running API and leaves everything as
+it found it:
+
+```bash
+python -m modelwatch.tools.rollback_simulation --url http://127.0.0.1:8000 --duration 60 --report reports/rollback.json
+```
+
+It records the champion, trains and registers a degraded model, promotes it
+(alias + reload), sends labelled traffic, reads that version's own
+`/metrics/summary` and `/drift`, applies the policy (accuracy below 0.85 over
+at least 20 labels, mean confidence below 0.6, error rate above 0.5, or
+dataset drift), then re-points the alias and reloads. Exit code 0 means the
+policy caught the degradation; 1 means it missed it. Watch the "Served version"
+and "Rolling accuracy" panels while it runs.
 
 ## Configuration
 
@@ -238,9 +262,9 @@ src/modelwatch/
   api/             FastAPI app, dependencies, routes
   db/              SQLAlchemy models + session
   services/        predictor, inference log store, Prometheus metrics, drift, summary
-  tools/           traffic simulator, drift report CLI
+  tools/           traffic simulator, drift report CLI, rollback simulation
   training/        dataset + reproducible training CLI
 tests/             unit + API integration tests
 docker/            API image, MLflow server image, Postgres init, Prometheus config, Grafana provisioning
-docs/              architecture, data flow, milestone plan
+docs/              architecture, data flow, milestone plan, runbooks
 ```

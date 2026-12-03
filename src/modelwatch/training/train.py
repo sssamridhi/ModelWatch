@@ -48,6 +48,7 @@ class TrainConfig:
     test_size: float = 0.25
     c: float = 1.0
     max_iter: int = 500
+    label_noise: float = 0.0  # share of training labels to corrupt (rollback rehearsal only)
     artifact_location: str | None = None  # experiment artifact root (tests point this at tmp)
 
     @classmethod
@@ -111,12 +112,35 @@ def _ensure_experiment(client: MlflowClient, config: TrainConfig) -> str:
     )
 
 
+def corrupt_labels(y: pd.Series, share: float, class_names: Sequence[str], seed: int) -> pd.Series:
+    """Shift a seeded `share` of labels to the next class (cyclically).
+
+    Used to train a deliberately degraded model for rollback rehearsals: the model keeps the
+    same features and classes, so it loads and serves normally, but learns the wrong mapping.
+    Shifting (rather than random noise) makes the damage monotonic in `share`: above 0.5 the
+    wrong label is the majority for every class and accuracy collapses.
+    """
+    if not 0.0 <= share <= 1.0:
+        raise ValueError(f"label_noise must be within [0, 1], got {share}")
+    if share == 0.0:
+        return y
+    rng = np.random.default_rng(seed)
+    classes = list(class_names)
+    corrupted = y.copy()
+    n = round(len(y) * share)
+    for pos in rng.choice(len(y), size=n, replace=False):
+        current = classes.index(str(corrupted.iloc[pos]))
+        corrupted.iloc[pos] = classes[(current + 1) % len(classes)]
+    return corrupted
+
+
 def train(config: TrainConfig) -> TrainResult:
     mlflow.set_tracking_uri(config.tracking_uri)
     client = MlflowClient(tracking_uri=config.tracking_uri)
     experiment_id = _ensure_experiment(client, config)
 
     data = load_dataset(test_size=config.test_size, seed=config.seed)
+    y_train = corrupt_labels(data.y_train, config.label_noise, data.class_names, config.seed)
     pipeline = build_pipeline(config)
 
     with mlflow.start_run(experiment_id=experiment_id) as run:
@@ -128,6 +152,7 @@ def train(config: TrainConfig) -> TrainResult:
                 "max_iter": config.max_iter,
                 "seed": config.seed,
                 "test_size": config.test_size,
+                "label_noise": config.label_noise,
                 "n_train": len(data.x_train),
                 "n_test": len(data.x_test),
                 "n_features": len(data.feature_names),
@@ -142,7 +167,7 @@ def train(config: TrainConfig) -> TrainResult:
             }
         )
 
-        pipeline.fit(data.x_train, data.y_train)
+        pipeline.fit(data.x_train, y_train)
         metrics = evaluate(pipeline, data)
         mlflow.log_metrics(metrics)
 
@@ -193,6 +218,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--test-size", type=float, default=0.25)
     parser.add_argument("--C", dest="c", type=float, default=1.0, help="Inverse regularisation.")
     parser.add_argument("--max-iter", type=int, default=500)
+    parser.add_argument(
+        "--label-noise",
+        type=float,
+        default=0.0,
+        help="Corrupt this share of training labels to produce a degraded model (0-1).",
+    )
     parser.add_argument("--alias", default=None, help="Alias to assign (default: MODEL_ALIAS).")
     parser.add_argument("--no-alias", action="store_true", help="Register without aliasing.")
     return parser.parse_args(argv)
@@ -214,6 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         test_size=args.test_size,
         c=args.c,
         max_iter=args.max_iter,
+        label_noise=args.label_noise,
     )
     result = train(config)
     print(
